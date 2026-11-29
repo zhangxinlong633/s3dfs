@@ -71,6 +71,7 @@ static net g_nets[STAGE_NET_MAX];
 static int g_nnets;
 static int g_listen = -1;
 static int g_stop = 0;
+static int g_started = 0;
 static pthread_t g_accept;
 static pthread_mutex_t g_blk_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_blk_cv = PTHREAD_COND_INITIALIZER;
@@ -935,6 +936,8 @@ static void drain_replies(net *n)
     }
 }
 
+static void drop_conn(net *n, int index);
+
 static void *net_loop(void *arg)
 {
     net *n = (net *)arg;
@@ -945,6 +948,15 @@ static void *net_loop(void *arg)
 #endif
     for (;;) {
         struct pollfd pfds[STAGE_CONN_MAX + 1];
+        if (g_stop) {
+            int k;
+            for (k = 0; k < n->nconns; k++) {
+                if (n->conns[k]) {
+                    drop_conn(n, k);
+                }
+            }
+            return NULL;
+        }
         int nfds = 1;
         int i;
         int ready;
@@ -1105,5 +1117,58 @@ int stage_start(s3dfs_store *store, const char *host, int port, int net_threads,
         pthread_create(&g_blk_threads[i], NULL, blk_loop, NULL);
     }
     pthread_create(&g_accept, NULL, accept_loop, NULL);
+    g_started = 1;
     return 0;
+}
+
+void stage_stop(void)
+{
+    int i;
+    blk_job *job;
+    if (!g_started) {
+        return;
+    }
+    g_stop = 1;
+    if (g_listen >= 0) {
+        int fd = g_listen;
+        g_listen = -1;
+        shutdown(fd, SHUT_RDWR);
+        close(fd);
+    }
+    pthread_join(g_accept, NULL);
+    pthread_mutex_lock(&g_blk_mu);
+    pthread_cond_broadcast(&g_blk_cv);
+    pthread_mutex_unlock(&g_blk_mu);
+    for (i = 0; i < g_nblk; i++) {
+        pthread_join(g_blk_threads[i], NULL);
+    }
+    free(g_blk_threads);
+    g_blk_threads = NULL;
+    g_nblk = 0;
+    for (i = 0; i < g_nnets; i++) {
+        wake_net(&g_nets[i]);
+        pthread_join(g_nets[i].thread, NULL);
+        close(g_nets[i].wake_r);
+        close(g_nets[i].wake_w);
+        pthread_mutex_destroy(&g_nets[i].mu);
+    }
+    g_nnets = 0;
+    pthread_mutex_lock(&g_id_mu);
+    job = g_inflight;
+    g_inflight = NULL;
+    pthread_mutex_unlock(&g_id_mu);
+    while (job) {
+        blk_job *next = job->next;
+        if (job->job.fd >= 0) {
+            close(job->job.fd);
+        }
+        free(job->job.object_key);
+        free(job->job.body);
+        free(job);
+        job = next;
+    }
+    g_indexed = NULL;
+    g_store = NULL;
+    g_started = 0;
+    g_stop = 0;
 }

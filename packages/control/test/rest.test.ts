@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { crc32 } from '../src/compress.ts';
-import { ObjectCluster, segmentCrcs } from '../src/cluster.ts';
+import { ObjectCluster, segmentCrcs, serviceHealthy } from '../src/cluster.ts';
 import { NodeRegistry } from '../src/registry.ts';
 import type { IndexClient, ScanResult } from '../src/kv-client.ts';
 
@@ -136,6 +136,21 @@ describe('remaining designs', () => {
       expect(await box.cluster.lostKeys()).toContain('logs/a.txt');
       const next = new ObjectCluster(box.kv, new NodeRegistry(nodes()), 3);
       expect(await next.scrubReport()).toEqual(again);
+    } finally {
+      box.restore();
+    }
+  });
+
+  test('repair records lost when every live copy is unreadable', async () => {
+    const box = open();
+    try {
+      await box.cluster.put('logs', 'a.txt', Buffer.from('hello'));
+      box.bad.add('10.0.0.1:9100');
+      box.bad.add('10.0.0.2:9100');
+      const report = await box.cluster.repair();
+      expect(report.lost).toBe(1);
+      expect(await box.cluster.lostKeys()).toContain('logs/a.txt');
+      expect(serviceHealthy(true, box.cluster.layout(), box.cluster.lostCount())).toBe(false);
     } finally {
       box.restore();
     }

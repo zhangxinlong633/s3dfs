@@ -3,6 +3,7 @@
     {
       "target_name": "s3dfs_engine",
       "sources": [
+        "native/dev.c",
         "native/engine.c",
         "native/engine_lane.c",
         "native/http.c",

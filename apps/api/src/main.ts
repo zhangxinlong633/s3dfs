@@ -1,5 +1,5 @@
 import 'reflect-metadata';
-import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import { NestFactory } from '@nestjs/core';
 import { AppModule } from './app.module';
 import type { NestExpressApplication } from '@nestjs/platform-express';
@@ -57,6 +57,12 @@ async function bootstrap() {
   const staged = process.env.S3DFS_STAGES === '1';
   const port = Number(staged ? (process.env.S3DFS_STAGE_BACKEND ?? 9010) : (process.env.S3DFS_API_PORT ?? 9000));
   await app.listen(port, '0.0.0.0');
+  const server = app.getHttpServer() as Server;
+  const release = () => {
+    server.closeAllConnections?.();
+  };
+  process.prependListener('SIGTERM', release);
+  process.prependListener('SIGINT', release);
 }
 
 void bootstrap();

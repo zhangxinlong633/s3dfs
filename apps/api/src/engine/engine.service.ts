@@ -51,7 +51,14 @@ function publicApiBase(): string {
 export class EngineService implements OnModuleInit, OnModuleDestroy {
   private kv!: KvIndex;
   private indexHttp: { close(callback: () => void): void } | undefined;
-  private indexDb: { close(): Promise<void> } | undefined;
+  private indexDb:
+    | {
+        close(): Promise<void>;
+        config: { advertiseAddr: string };
+        ring: { physicalAddresses(): string[] };
+        transport: { ping(address: string): Promise<boolean> };
+      }
+    | undefined;
   private registry!: NodeRegistry;
   private cluster!: ObjectCluster;
   private disk: RunningDisk | undefined;
@@ -169,22 +176,22 @@ export class EngineService implements OnModuleInit, OnModuleDestroy {
   }
 
   private onStage(job: StageJob): void {
-    const direct = this.kv as { putNow?(key: string, value: Buffer): void };
+    const replicas = Math.max(1, Number(process.env.S3DFS_DATA_REPLICAS ?? 3) || 3);
+    const layout = assessLayout(this.registry.list(), replicas);
+    if (layout.strict && !layout.ok) {
+      this.disk?.stageReply(job.id, 503);
+      return;
+    }
+    void this.commitStage(job);
+  }
+
+  /** The Put is 200 only after the primary locator is in the index. A failed index write is 500. */
+  private async commitStage(job: StageJob): Promise<void> {
     try {
-      const replicas = Math.max(1, Number(process.env.S3DFS_DATA_REPLICAS ?? 3) || 3);
-      const layout = assessLayout(this.registry.list(), replicas);
-      if (layout.strict && !layout.ok) {
-        this.disk?.stageReply(job.id, 503);
-        return;
-      }
-      if (!direct.putNow) {
-        this.disk?.stageReply(job.id, 500);
-        return;
-      }
       const nodeId = process.env.S3DFS_BLOCK_NODE_ID ?? 'block1';
       const address = process.env.S3DFS_BLOCK_ADVERTISE ?? '';
       const loc = job.locator;
-      direct.putNow(
+      await this.kv.put(
         job.objectKey,
         Buffer.from(
           JSON.stringify({
@@ -292,6 +299,35 @@ export class EngineService implements OnModuleInit, OnModuleDestroy {
 
   index(): KvIndex {
     return this.kv;
+  }
+
+  /** Index addresses in the ring that did not answer. An empty list means the lost scan can see every member. */
+  async missingIndexes(): Promise<string[]> {
+    const db = this.indexDb;
+    if (!db) {
+      const missing: string[] = [];
+      for (const url of this.kv.endpoints) {
+        try {
+          const res = await fetch(`${url}/_dleveldb/cluster`, { signal: AbortSignal.timeout(2000) });
+          if (!res.ok) {
+            missing.push(url);
+          }
+        } catch {
+          missing.push(url);
+        }
+      }
+      return missing;
+    }
+    const missing: string[] = [];
+    for (const addr of db.ring.physicalAddresses()) {
+      if (addr === db.config.advertiseAddr) {
+        continue;
+      }
+      if (!(await db.transport.ping(addr))) {
+        missing.push(addr);
+      }
+    }
+    return missing;
   }
 
   objects(): ObjectCluster {

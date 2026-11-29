@@ -48,6 +48,8 @@ export function startDisk(kv?: KvIndex): RunningDisk {
   const healthInterval = Number(process.env.S3DFS_HEALTH_INTERVAL_MS ?? 5000);
   const compactInterval = Number(process.env.S3DFS_COMPACT_INTERVAL_MS ?? 30_000);
   const compactDeadRatio = Number(process.env.S3DFS_COMPACT_DEAD_RATIO ?? 0.2);
+  const device = process.env.S3DFS_BLOCK_DEVICE;
+  const deviceBytes = Number(process.env.S3DFS_BLOCK_DEVICE_BYTES ?? 0);
   const store = Store.open({
     dataDir,
     blockSize: Number(process.env.S3DFS_BLOCK_SIZE ?? 1_073_741_824) || undefined,
@@ -55,6 +57,9 @@ export function startDisk(kv?: KvIndex): RunningDisk {
     fsyncOnFlush: process.env.S3DFS_FSYNC_ON_FLUSH !== '0',
     writeThreads: Number(process.env.S3DFS_BLOCK_WRITE_THREADS ?? 32) || 32,
     writeBlocks: Number(process.env.S3DFS_WRITE_BLOCKS ?? 8) || 8,
+    device: device || undefined,
+    deviceBytes: deviceBytes > 0 ? deviceBytes : undefined,
+    deviceFormat: process.env.S3DFS_BLOCK_DEVICE_FORMAT === '1',
   });
   let blockState: BlockState = 'starting';
   const indexUrls = parseIndexUrls(process.env.S3DFS_INDEX_URLS);
@@ -89,6 +94,16 @@ export function startDisk(kv?: KvIndex): RunningDisk {
     }
   }
 
+  let scanFlight: Promise<{ key: string; locator: ExtentLocator }[]> | null = null;
+  function scanShared(): Promise<{ key: string; locator: ExtentLocator }[]> {
+    if (!scanFlight) {
+      scanFlight = store.scanAsync().finally(() => {
+        scanFlight = null;
+      });
+    }
+    return scanFlight;
+  }
+
   function handle(req: { method: string; url: string; headers: Record<string, string>; body: Buffer }) {
     const url = new URL(req.url || '/', `http://${advertise}`);
     const method = (req.method || 'GET').toUpperCase();
@@ -108,7 +123,7 @@ export function startDisk(kv?: KvIndex): RunningDisk {
       return json(200, store.audit());
     }
     if (pathname === '/_s3dfs/block/scan' && method === 'GET') {
-      return json(200, store.scan());
+      return scanShared().then((rows) => json(200, rows));
     }
     if (pathname === '/_s3dfs/block/flush' && method === 'POST') {
       store.sync();
@@ -215,7 +230,7 @@ export function startDisk(kv?: KvIndex): RunningDisk {
       return store.compact();
     },
     scan() {
-      return store.scan();
+      return store.scanAsync();
     },
   };
 

@@ -2,6 +2,7 @@
 #define _XOPEN_SOURCE 700
 
 #include "engine_int.h"
+#include "dev.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -772,6 +773,139 @@ static void block_path(const s3dfs_store *s, uint64_t id, char *out, size_t out_
     snprintf(out, out_len, "%s/%020llu.blk", s->blocks_dir, (unsigned long long)id);
 }
 
+/* 设备模式下，把段内偏移换成设备上的绝对偏移。目录模式 base 为 0。 */
+static int dev_note(s3dfs_store *s, uint64_t block, uint64_t logical_end)
+{
+    uint64_t cur;
+    if (!s->dev || logical_end == 0) {
+        return S3DFS_OK;
+    }
+    cur = s3dfs_dev_segment_used(s->dev, block);
+    if (logical_end <= cur) {
+        return S3DFS_OK;
+    }
+    if (s3dfs_dev_set_used(s->dev, block, logical_end) != S3DFS_DEV_OK) {
+        return S3DFS_ERR_IO;
+    }
+    return S3DFS_OK;
+}
+
+static int open_block_fd(s3dfs_store *s, uint64_t id, int writable, int *fd_out, int *own_out, uint64_t *base_out)
+{
+    s3dfs_lane *lane = lane_of(s);
+    *base_out = 0;
+    if (lane->fd >= 0 && lane->block_id == id) {
+        *fd_out = lane->fd;
+        *own_out = 0;
+        *base_out = lane->base;
+        return S3DFS_OK;
+    }
+    if (s->dev) {
+        uint64_t length = 0;
+        uint64_t used = 0;
+        uint32_t state = 0;
+        if (s3dfs_dev_locate(s->dev, id, base_out, &length, &used, &state) != S3DFS_DEV_OK || state == S3DFS_SEG_FREE) {
+            return S3DFS_ERR_IO;
+        }
+        int fd = open(s->device_path, writable ? O_RDWR : O_RDONLY);
+        if (fd < 0) {
+            return S3DFS_ERR_IO;
+        }
+        *fd_out = fd;
+        *own_out = 1;
+        return S3DFS_OK;
+    }
+    char path[4096];
+    block_path(s, id, path, sizeof(path));
+    int fd = open(path, writable ? O_RDWR : O_RDONLY);
+    if (fd < 0) {
+        return S3DFS_ERR_IO;
+    }
+    *fd_out = fd;
+    *own_out = 1;
+    return S3DFS_OK;
+}
+
+static int block_used_bytes(s3dfs_store *s, uint64_t id, uint64_t *out)
+{
+    if (s->dev) {
+        uint64_t start = 0;
+        uint64_t length = 0;
+        uint64_t used = 0;
+        uint32_t state = 0;
+        if (s3dfs_dev_locate(s->dev, id, &start, &length, &used, &state) != S3DFS_DEV_OK || state == S3DFS_SEG_FREE) {
+            return S3DFS_ERR_IO;
+        }
+        *out = used;
+        return S3DFS_OK;
+    }
+    char path[4096];
+    struct stat st;
+    block_path(s, id, path, sizeof(path));
+    if (stat(path, &st) != 0) {
+        return S3DFS_ERR_IO;
+    }
+    *out = (uint64_t)st.st_size;
+    return S3DFS_OK;
+}
+
+static int block_drop(s3dfs_store *s, uint64_t id)
+{
+    if (s->dev) {
+        uint64_t start = 0;
+        uint64_t length = 0;
+        uint64_t used = 0;
+        uint32_t state = 0;
+        if (s3dfs_dev_locate(s->dev, id, &start, &length, &used, &state) != S3DFS_DEV_OK) {
+            return S3DFS_ERR_IO;
+        }
+        if (state == S3DFS_SEG_FREE) {
+            return S3DFS_OK;
+        }
+        if (s3dfs_dev_reclaim(s->dev, id) != S3DFS_DEV_OK) {
+            return S3DFS_ERR_IO;
+        }
+        return S3DFS_OK;
+    }
+    char path[4096];
+    block_path(s, id, path, sizeof(path));
+    if (unlink(path) != 0 && errno != ENOENT) {
+        return S3DFS_ERR_IO;
+    }
+    return S3DFS_OK;
+}
+
+/* 目录模式递增 block id。设备模式领一段空闲的连续空间，段号就是 block id。 */
+static int take_block_id(s3dfs_store *s, uint64_t *id)
+{
+    if (s->dev) {
+        int rc = s3dfs_dev_alloc(s->dev, S3DFS_SEG_DATA, id, NULL, NULL);
+        if (rc != S3DFS_DEV_OK) {
+            return S3DFS_ERR_IO;
+        }
+        if (*id + 1 > s->next_block_id) {
+            s->next_block_id = *id + 1;
+        }
+        return S3DFS_OK;
+    }
+    *id = s->next_block_id++;
+    if (*id == 0) {
+        *id = s->next_block_id++;
+    }
+    return S3DFS_OK;
+}
+
+static int sync_device_table(s3dfs_store *s)
+{
+    if (!s->dev) {
+        return S3DFS_OK;
+    }
+    if (s3dfs_dev_sync(s->dev) != S3DFS_DEV_OK) {
+        return S3DFS_ERR_IO;
+    }
+    return S3DFS_OK;
+}
+
 static int pwrite_fully(int fd, const void *data, uint32_t len, off_t at)
 {
     const uint8_t *p = (const uint8_t *)data;
@@ -810,6 +944,11 @@ static int close_write_fd(s3dfs_store *s)
             }
             s->stats.fsyncs++;
             lane_of(s)->pending_sync = 0;
+            if (sync_device_table(s) != S3DFS_OK) {
+                close(lane_of(s)->fd);
+                lane_of(s)->fd = -1;
+                return S3DFS_ERR_IO;
+            }
         }
         close(lane_of(s)->fd);
         lane_of(s)->fd = -1;
@@ -819,6 +958,42 @@ static int close_write_fd(s3dfs_store *s)
 
 static int open_block_for_write(s3dfs_store *s, uint64_t id, uint64_t existing_size)
 {
+    s3dfs_lane *lane = lane_of(s);
+    if (s->dev) {
+        uint64_t start = 0;
+        uint64_t length = 0;
+        uint64_t used = 0;
+        uint32_t state = 0;
+        int have = s3dfs_dev_locate(s->dev, id, &start, &length, &used, &state) == S3DFS_DEV_OK;
+        if (existing_size == 0) {
+            if (!have || state == S3DFS_SEG_FREE) {
+                if (s3dfs_dev_claim(s->dev, id, S3DFS_SEG_DATA) != S3DFS_DEV_OK) {
+                    return S3DFS_ERR_IO;
+                }
+                if (s3dfs_dev_locate(s->dev, id, &start, &length, &used, &state) != S3DFS_DEV_OK) {
+                    return S3DFS_ERR_IO;
+                }
+            } else if (state != S3DFS_SEG_DATA || used != 0) {
+                return S3DFS_ERR_IO;
+            }
+        } else {
+            if (!have || (state != S3DFS_SEG_DATA && state != S3DFS_SEG_KV) || existing_size > length) {
+                return S3DFS_ERR_IO;
+            }
+            if (existing_size != used && s3dfs_dev_set_used(s->dev, id, existing_size) != S3DFS_DEV_OK) {
+                return S3DFS_ERR_IO;
+            }
+        }
+        int fd = open(s->device_path, O_RDWR);
+        if (fd < 0) {
+            return S3DFS_ERR_IO;
+        }
+        lane->fd = fd;
+        lane->block_id = id;
+        lane->size = existing_size;
+        lane->base = start;
+        return S3DFS_OK;
+    }
     char path[4096];
     block_path(s, id, path, sizeof(path));
     int fd = open(path, O_RDWR | O_CREAT, 0644);
@@ -834,9 +1009,10 @@ static int open_block_for_write(s3dfs_store *s, uint64_t id, uint64_t existing_s
         close(fd);
         return S3DFS_ERR_IO;
     }
-    lane_of(s)->fd = fd;
-    lane_of(s)->block_id = id;
-    lane_of(s)->size = existing_size;
+    lane->fd = fd;
+    lane->block_id = id;
+    lane->size = existing_size;
+    lane->base = 0;
     return S3DFS_OK;
 }
 
@@ -850,10 +1026,14 @@ static int flush_bytes_unlocked(s3dfs_store *s)
     }
     uint64_t body_t0 = mono_us();
     s3dfs_store_io_begin(s);
-    int wrote = pwrite_fully(lane_of(s)->fd, lane_of(s)->buf, lane_of(s)->buf_used, (off_t)lane_of(s)->size);
+    int wrote = pwrite_fully(lane_of(s)->fd, lane_of(s)->buf, lane_of(s)->buf_used,
+                             (off_t)(lane_of(s)->base + lane_of(s)->size));
     s3dfs_store_io_end(s);
     s3dfs_stat_add(&s->stats.body_us, &s->stats.body_max_us, &s->stats.body_writes, mono_us() - body_t0);
     if (wrote != 0) {
+        return S3DFS_ERR_IO;
+    }
+    if (dev_note(s, lane_of(s)->block_id, lane_of(s)->size + lane_of(s)->buf_used) != S3DFS_OK) {
         return S3DFS_ERR_IO;
     }
     lane_of(s)->size += lane_of(s)->buf_used;
@@ -889,11 +1069,12 @@ static int ensure_writer(s3dfs_store *s, uint32_t need)
         }
     }
     if (lane_of(s)->fd < 0) {
-        uint64_t id = s->next_block_id++;
-        if (id == 0) {
-            id = s->next_block_id++;
+        uint64_t id = 0;
+        int rc = take_block_id(s, &id);
+        if (rc != S3DFS_OK) {
+            return rc;
         }
-        int rc = open_block_for_write(s, id, 0);
+        rc = open_block_for_write(s, id, 0);
         if (rc != S3DFS_OK) {
             return rc;
         }
@@ -910,42 +1091,37 @@ static int ensure_writer(s3dfs_store *s, uint32_t need)
 
 static int page_pwrite(s3dfs_store *s, uint64_t block, uint64_t off, const void *data, uint32_t len)
 {
+    int fd = -1;
+    int own = 0;
+    uint64_t base = 0;
     s3dfs_store_io_begin(s);
-    int rc;
-    if (lane_of(s)->fd >= 0 && block == lane_of(s)->block_id) {
-        rc = pwrite(lane_of(s)->fd, data, len, (off_t)off) == (ssize_t)len ? S3DFS_OK : S3DFS_ERR_IO;
-        s3dfs_store_io_end(s);
-        return rc;
-    }
-    char path[4096];
-    block_path(s, block, path, sizeof(path));
-    int fd = open(path, O_RDWR);
-    if (fd < 0) {
+    if (open_block_fd(s, block, 1, &fd, &own, &base) != S3DFS_OK) {
         s3dfs_store_io_end(s);
         return S3DFS_ERR_IO;
     }
-    rc = pwrite(fd, data, len, (off_t)off) == (ssize_t)len ? S3DFS_OK : S3DFS_ERR_IO;
-    close(fd);
+    int rc = pwrite(fd, data, len, (off_t)(base + off)) == (ssize_t)len ? S3DFS_OK : S3DFS_ERR_IO;
+    if (rc == S3DFS_OK) {
+        rc = dev_note(s, block, off + len);
+    }
+    if (own) {
+        close(fd);
+    }
     s3dfs_store_io_end(s);
     return rc;
 }
 
 static int page_pread(s3dfs_store *s, uint64_t block, uint64_t off, void *data, uint32_t len)
 {
-    if (lane_of(s)->fd >= 0 && block == lane_of(s)->block_id) {
-        if (pread(lane_of(s)->fd, data, len, (off_t)off) != (ssize_t)len) {
-            return S3DFS_ERR_IO;
-        }
-        return S3DFS_OK;
-    }
-    char path[4096];
-    block_path(s, block, path, sizeof(path));
-    int fd = open(path, O_RDONLY);
-    if (fd < 0) {
+    int fd = -1;
+    int own = 0;
+    uint64_t base = 0;
+    if (open_block_fd(s, block, 0, &fd, &own, &base) != S3DFS_OK) {
         return S3DFS_ERR_IO;
     }
-    int rc = pread(fd, data, len, (off_t)off) == (ssize_t)len ? S3DFS_OK : S3DFS_ERR_IO;
-    close(fd);
+    int rc = pread(fd, data, len, (off_t)(base + off)) == (ssize_t)len ? S3DFS_OK : S3DFS_ERR_IO;
+    if (own) {
+        close(fd);
+    }
     return rc;
 }
 
@@ -1165,11 +1341,12 @@ static int page_reserve(s3dfs_store *s, uint64_t rec_id, uint32_t obj_total)
         }
     }
     if (lane_of(s)->fd < 0) {
-        uint64_t id = s->next_block_id++;
-        if (id == 0) {
-            id = s->next_block_id++;
+        uint64_t id = 0;
+        int rc = take_block_id(s, &id);
+        if (rc != S3DFS_OK) {
+            return rc;
         }
-        int rc = open_block_for_write(s, id, 0);
+        rc = open_block_for_write(s, id, 0);
         if (rc != S3DFS_OK) {
             return rc;
         }
@@ -1332,23 +1509,18 @@ static int pages_load(s3dfs_store *s)
     }
     s->next_rec_id = 1;
     for (uint32_t i = 0; i < n; i++) {
-        char path[4096];
-        block_path(s, ids[i], path, sizeof(path));
-        int fd = open(path, O_RDONLY);
-        if (fd < 0) {
-            free(ids);
-            return S3DFS_ERR_IO;
-        }
-        struct stat st;
-        if (fstat(fd, &st) != 0) {
-            close(fd);
+        int fd = -1;
+        int own = 0;
+        uint64_t base = 0;
+        uint64_t nbytes = 0;
+        if (block_used_bytes(s, ids[i], &nbytes) != S3DFS_OK || open_block_fd(s, ids[i], 0, &fd, &own, &base) != S3DFS_OK) {
             free(ids);
             return S3DFS_ERR_IO;
         }
         uint64_t off = 0;
-        while ((uint64_t)st.st_size >= off + S3DFS_PAGE_ON_DISK) {
+        while (nbytes >= off + S3DFS_PAGE_ON_DISK) {
             uint8_t header[S3DFS_PAGE_HEADER];
-            if (pread(fd, header, S3DFS_PAGE_HEADER, (off_t)off) != S3DFS_PAGE_HEADER) {
+            if (pread(fd, header, S3DFS_PAGE_HEADER, (off_t)(base + off)) != S3DFS_PAGE_HEADER) {
                 break;
             }
             uint64_t first = 0;
@@ -1357,11 +1529,13 @@ static int pages_load(s3dfs_store *s)
             }
             uint8_t *slots = (uint8_t *)malloc(S3DFS_PAGE_VALUE);
             if (!slots) {
-                close(fd);
+                if (own) {
+                    close(fd);
+                }
                 free(ids);
                 return S3DFS_ERR_NOMEM;
             }
-            if (pread(fd, slots, S3DFS_PAGE_VALUE, (off_t)(off + S3DFS_PAGE_HEADER)) != (ssize_t)S3DFS_PAGE_VALUE) {
+            if (pread(fd, slots, S3DFS_PAGE_VALUE, (off_t)(base + off + S3DFS_PAGE_HEADER)) != (ssize_t)S3DFS_PAGE_VALUE) {
                 free(slots);
                 break;
             }
@@ -1372,19 +1546,23 @@ static int pages_load(s3dfs_store *s)
                 s->pages[s->page_n - 1].next_off = next;
             }
             if (rc != S3DFS_OK) {
-                close(fd);
+                if (own) {
+                    close(fd);
+                }
                 free(ids);
                 return rc;
             }
             if (s->pages[s->page_n - 1].first_rec_id + S3DFS_PAGE_DATA > s->next_rec_id) {
                 s->next_rec_id = s->pages[s->page_n - 1].first_rec_id + S3DFS_PAGE_DATA;
             }
-            if (!next || next <= off || next + S3DFS_PAGE_ON_DISK > (uint64_t)st.st_size) {
+            if (!next || next <= off || next + S3DFS_PAGE_ON_DISK > nbytes) {
                 break;
             }
             off = next;
         }
-        close(fd);
+        if (own) {
+            close(fd);
+        }
     }
     free(ids);
     if (s->next_rec_id == 0) {
@@ -1433,10 +1611,13 @@ static int append_raw_unlocked(s3dfs_store *s, const uint8_t *rec, uint32_t tota
         } else {
             uint64_t body_t0 = mono_us();
             s3dfs_store_io_begin(s);
-            int wrote = (lane_of(s)->fd < 0) ? -1 : pwrite_fully(lane_of(s)->fd, rec, total, (off_t)lane_of(s)->size);
+            int wrote = (lane_of(s)->fd < 0) ? -1 : pwrite_fully(lane_of(s)->fd, rec, total, (off_t)(lane_of(s)->base + lane_of(s)->size));
             s3dfs_store_io_end(s);
             s3dfs_stat_add(&s->stats.body_us, &s->stats.body_max_us, &s->stats.body_writes, mono_us() - body_t0);
             if (wrote != 0) {
+                return S3DFS_ERR_IO;
+            }
+            if (dev_note(s, lane_of(s)->block_id, lane_of(s)->size + total) != S3DFS_OK) {
                 return S3DFS_ERR_IO;
             }
             lane_of(s)->size += total;
@@ -1506,10 +1687,14 @@ static int append_record(s3dfs_store *s, const char *key, uint32_t key_len, cons
         }
         uint64_t body_t0 = mono_us();
         s3dfs_store_io_begin(s);
-        int wrote = (lane_of(s)->fd < 0) ? -1 : pwrite_fully(lane_of(s)->fd, tmp, total, (off_t)lane_of(s)->size);
+        int wrote = (lane_of(s)->fd < 0) ? -1 : pwrite_fully(lane_of(s)->fd, tmp, total, (off_t)(lane_of(s)->base + lane_of(s)->size));
         s3dfs_store_io_end(s);
         s3dfs_stat_add(&s->stats.body_us, &s->stats.body_max_us, &s->stats.body_writes, mono_us() - body_t0);
         if (wrote != 0) {
+            free(tmp);
+            return S3DFS_ERR_IO;
+        }
+        if (dev_note(s, lane_of(s)->block_id, lane_of(s)->size + total) != S3DFS_OK) {
             free(tmp);
             return S3DFS_ERR_IO;
         }
@@ -1801,22 +1986,21 @@ static int load_bytes(s3dfs_store *s, uint64_t block_id, uint64_t offset, uint32
         free(tmp);
         return S3DFS_ERR_IO;
     }
-    char path[4096];
-    block_path(s, block_id, path, sizeof(path));
-    int same = (lane_of(s)->fd >= 0 && block_id == lane_of(s)->block_id);
-    int fd = same ? lane_of(s)->fd : open(path, O_RDONLY);
-    if (fd < 0) {
+    int fd = -1;
+    int own = 0;
+    uint64_t base = 0;
+    if (open_block_fd(s, block_id, 0, &fd, &own, &base) != S3DFS_OK) {
         free(tmp);
         return S3DFS_ERR_IO;
     }
-    if (pread(fd, tmp, rec_len, (off_t)offset) != (ssize_t)rec_len) {
+    if (pread(fd, tmp, rec_len, (off_t)(base + offset)) != (ssize_t)rec_len) {
         free(tmp);
-        if (!same) {
+        if (own) {
             close(fd);
         }
         return S3DFS_ERR_IO;
     }
-    if (!same) {
+    if (own) {
         close(fd);
     }
     *out = tmp;
@@ -1866,30 +2050,25 @@ static void retire_chain_unlocked(s3dfs_store *s, uint64_t rec_id)
 
 static int scan_block_end(s3dfs_store *s, uint64_t id, uint64_t *size_out)
 {
-    char path[4096];
-    block_path(s, id, path, sizeof(path));
-    int fd = open(path, O_RDONLY);
-    if (fd < 0) {
+    int fd = -1;
+    int own = 0;
+    uint64_t base = 0;
+    uint64_t size = 0;
+    if (block_used_bytes(s, id, &size) != S3DFS_OK || open_block_fd(s, id, 0, &fd, &own, &base) != S3DFS_OK) {
         return S3DFS_ERR_IO;
     }
-    struct stat st;
-    if (fstat(fd, &st) != 0) {
-        close(fd);
-        return S3DFS_ERR_IO;
-    }
-    uint64_t size = (uint64_t)st.st_size;
     uint64_t off = 0;
     uint8_t *tmp = NULL;
     uint32_t tmp_cap = 0;
     while (off + S3DFS_FRAME_OVERHEAD <= size) {
         uint8_t probe[S3DFS_PAGE_TLV];
-        if (off + S3DFS_PAGE_ON_DISK <= size && pread(fd, probe, S3DFS_PAGE_TLV, (off_t)off) == S3DFS_PAGE_TLV &&
+        if (off + S3DFS_PAGE_ON_DISK <= size && pread(fd, probe, S3DFS_PAGE_TLV, (off_t)(base + off)) == S3DFS_PAGE_TLV &&
             page_prefix(probe, S3DFS_PAGE_TLV)) {
             off += S3DFS_PAGE_ON_DISK;
             continue;
         }
         uint8_t head[8];
-        if (pread(fd, head, 8, (off_t)off) != 8) {
+        if (pread(fd, head, 8, (off_t)(base + off)) != 8) {
             break;
         }
         if (rd_u32(head) != S3DFS_REC_MAGIC) {
@@ -1903,13 +2082,15 @@ static int scan_block_end(s3dfs_store *s, uint64_t id, uint64_t *size_out)
             uint8_t *nbuf = (uint8_t *)realloc(tmp, total);
             if (!nbuf) {
                 free(tmp);
-                close(fd);
+                if (own) {
+                    close(fd);
+                }
                 return S3DFS_ERR_NOMEM;
             }
             tmp = nbuf;
             tmp_cap = total;
         }
-        if (pread(fd, tmp, total, (off_t)off) != (ssize_t)total) {
+        if (pread(fd, tmp, total, (off_t)(base + off)) != (ssize_t)total) {
             break;
         }
         s3dfs_rec_view view;
@@ -1919,54 +2100,40 @@ static int scan_block_end(s3dfs_store *s, uint64_t id, uint64_t *size_out)
         off += total;
     }
     free(tmp);
-    close(fd);
+    if (own) {
+        close(fd);
+    }
     *size_out = off;
     return S3DFS_OK;
 }
 
 static int recover_writer(s3dfs_store *s)
 {
-    DIR *d = opendir(s->blocks_dir);
-    if (!d) {
-        return S3DFS_ERR_IO;
-    }
     uint64_t *ids = NULL;
-    uint32_t n = 0, cap = 0;
-    struct dirent *de;
-    while ((de = readdir(d)) != NULL) {
-        unsigned long long id = 0;
-        if (sscanf(de->d_name, "%020llu.blk", &id) != 1) {
-            continue;
-        }
-        if (n == cap) {
-            cap = cap ? cap * 2 : 16;
-            uint64_t *p = (uint64_t *)realloc(ids, cap * sizeof(uint64_t));
-            if (!p) {
-                free(ids);
-                closedir(d);
-                return S3DFS_ERR_NOMEM;
-            }
-            ids = p;
-        }
-        ids[n++] = (uint64_t)id;
+    uint32_t n = 0;
+    int rc = list_block_ids(s, &ids, &n);
+    if (rc != S3DFS_OK) {
+        return rc;
     }
-    closedir(d);
-    if (n > 1) {
-        qsort(ids, n, sizeof(uint64_t), cmp_u64);
-    }
-    s->stats.block_files = n;
+    s->stats.block_files = 0;
     s->stats.bytes_on_disk = 0;
     uint64_t last_id = 0, last_size = 0;
     for (uint32_t i = 0; i < n; i++) {
-        char path[4096];
-        block_path(s, ids[i], path, sizeof(path));
-        struct stat st;
-        if (stat(path, &st) != 0) {
+        uint64_t sz = 0;
+        if (block_used_bytes(s, ids[i], &sz) != S3DFS_OK) {
             free(ids);
             return S3DFS_ERR_IO;
         }
-        uint64_t sz = (uint64_t)st.st_size;
+        if (sz == 0 && s->dev) {
+            /* 领了段还没写下字节。还回空闲，避免设备上留下占着的空段。 */
+            if (block_drop(s, ids[i]) != S3DFS_OK) {
+                free(ids);
+                return S3DFS_ERR_IO;
+            }
+            continue;
+        }
         s->stats.bytes_on_disk += sz;
+        s->stats.block_files++;
         last_id = ids[i];
         last_size = sz;
     }
@@ -2000,8 +2167,30 @@ s3dfs_store *s3dfs_open(const char *data_dir, const s3dfs_options *opt)
     s->next_block_id = 1;
     pthread_mutex_init(&s->mu, NULL);
     uint32_t writers = (opt && opt->writers > 0) ? (uint32_t)opt->writers : 8;
-    if (s3dfs_lanes_init(s, writers) != 0 || maps_init(s) != 0 || mkdir_p(s->data_dir) != 0 ||
-        mkdir_p(s->blocks_dir) != 0 || recover_writer(s) != S3DFS_OK || pages_load(s) != S3DFS_OK) {
+    if (s3dfs_lanes_init(s, writers) != 0 || maps_init(s) != 0 || mkdir_p(s->data_dir) != 0 || mkdir_p(s->blocks_dir) != 0) {
+        s3dfs_close(s);
+        return NULL;
+    }
+    if (opt && opt->device_path && opt->device_path[0]) {
+        if (strlen(opt->device_path) >= sizeof(s->device_path)) {
+            s3dfs_close(s);
+            return NULL;
+        }
+        snprintf(s->device_path, sizeof(s->device_path), "%s", opt->device_path);
+        s3dfs_dev_options dopt;
+        memset(&dopt, 0, sizeof(dopt));
+        dopt.segment_bytes = s->block_size;
+        dopt.device_bytes = opt->device_bytes;
+        dopt.format = opt->device_format;
+        if (s3dfs_dev_open(s->device_path, &dopt, &s->dev) != S3DFS_DEV_OK) {
+            s3dfs_close(s);
+            return NULL;
+        }
+        if (s3dfs_dev_segment_bytes(s->dev) > 0) {
+            s->block_size = s3dfs_dev_segment_bytes(s->dev);
+        }
+    }
+    if (recover_writer(s) != S3DFS_OK || pages_load(s) != S3DFS_OK) {
         s3dfs_close(s);
         return NULL;
     }
@@ -2044,6 +2233,10 @@ void s3dfs_close(s3dfs_store *s)
         s3dfs_lane_call_all(s, close_flush_job, s);
     }
     s3dfs_lanes_stop(s);
+    if (s->dev) {
+        s3dfs_dev_close(s->dev);
+        s->dev = NULL;
+    }
     maps_free(s);
     pthread_mutex_destroy(&s->mu);
     free(s);
@@ -2826,6 +3019,12 @@ static void locator_from_view(s3dfs_locator *out, const s3dfs_rec_view *view, ui
 static int scan_block_records(s3dfs_store *s, uint64_t id, uint64_t file_end, int include_buf, s3dfs_scan_cb cb,
                               void *user)
 {
+    int fd = -1;
+    int own_fd = 0;
+    uint64_t base = 0;
+    if (open_block_fd(s, id, 0, &fd, &own_fd, &base) != S3DFS_OK) {
+        return S3DFS_ERR_IO;
+    }
     uint64_t off = 0;
     while (off < file_end) {
         if (off + S3DFS_PAGE_ON_DISK <= file_end) {
@@ -2837,24 +3036,15 @@ static int scan_block_records(s3dfs_store *s, uint64_t id, uint64_t file_end, in
                     memcpy(probe, lane_of(s)->buf + buf_off, S3DFS_PAGE_TLV);
                     page = page_prefix(probe, S3DFS_PAGE_TLV);
                 }
-            } else {
-                char path[4096];
-                block_path(s, id, path, sizeof(path));
-                int fd = open(path, O_RDONLY);
-                if (fd >= 0) {
-                    if (pread(fd, probe, S3DFS_PAGE_TLV, (off_t)off) == S3DFS_PAGE_TLV &&
-                        page_prefix(probe, S3DFS_PAGE_TLV)) {
-                        page = 1;
-                    }
-                    close(fd);
-                }
+            } else if (pread(fd, probe, S3DFS_PAGE_TLV, (off_t)(base + off)) == S3DFS_PAGE_TLV &&
+                       page_prefix(probe, S3DFS_PAGE_TLV)) {
+                page = 1;
             }
             if (page) {
                 off += S3DFS_PAGE_ON_DISK;
                 continue;
             }
         }
-        uint32_t peek = 8;
         uint8_t head[8];
         uint8_t *raw = NULL;
         int from_buf = 0;
@@ -2865,25 +3055,9 @@ static int scan_block_records(s3dfs_store *s, uint64_t id, uint64_t file_end, in
             }
             memcpy(head, lane_of(s)->buf + buf_off, 8);
             from_buf = 1;
-        } else {
-            char path[4096];
-            block_path(s, id, path, sizeof(path));
-            int same = (lane_of(s)->fd >= 0 && id == lane_of(s)->block_id);
-            int fd = same ? lane_of(s)->fd : open(path, O_RDONLY);
-            if (fd < 0) {
-                return S3DFS_ERR_IO;
-            }
-            if (pread(fd, head, 8, (off_t)off) != 8) {
-                if (!same) {
-                    close(fd);
-                }
-                break;
-            }
-            if (!same) {
-                close(fd);
-            }
+        } else if (pread(fd, head, 8, (off_t)(base + off)) != 8) {
+            break;
         }
-        (void)peek;
         if (rd_u32(head) != S3DFS_REC_MAGIC) {
             break;
         }
@@ -2907,16 +3081,22 @@ static int scan_block_records(s3dfs_store *s, uint64_t id, uint64_t file_end, in
                     int cr = cb(user, key, view.key_len, &loc);
                     if (cr != 0) {
                         (void)keycopy;
+                        if (own_fd) {
+                            close(fd);
+                        }
                         return cr;
                     }
                 }
             }
         } else {
-            int rc = load_bytes(s, id, off, total, &raw);
-            if (rc != S3DFS_OK) {
-                return rc;
+            raw = (uint8_t *)malloc(total);
+            if (!raw) {
+                if (own_fd) {
+                    close(fd);
+                }
+                return S3DFS_ERR_NOMEM;
             }
-            if (parse_record(raw, total, &view) != 0) {
+            if (pread(fd, raw, total, (off_t)(base + off)) != (ssize_t)total || parse_record(raw, total, &view) != 0) {
                 free(raw);
                 break;
             }
@@ -2928,6 +3108,9 @@ static int scan_block_records(s3dfs_store *s, uint64_t id, uint64_t file_end, in
                     int cr = cb(user, (const char *)view.key, view.key_len, &loc);
                     if (cr != 0) {
                         free(raw);
+                        if (own_fd) {
+                            close(fd);
+                        }
                         return cr;
                     }
                 }
@@ -2936,11 +3119,38 @@ static int scan_block_records(s3dfs_store *s, uint64_t id, uint64_t file_end, in
         }
         off += total;
     }
+    if (own_fd) {
+        close(fd);
+    }
     return S3DFS_OK;
 }
 
 static int list_block_ids(s3dfs_store *s, uint64_t **ids_out, uint32_t *n_out)
 {
+    if (s->dev) {
+        uint32_t count = s3dfs_dev_segment_count(s->dev);
+        uint64_t *ids = NULL;
+        uint32_t n = 0;
+        for (uint32_t i = 1; i <= count; i++) {
+            uint64_t start = 0;
+            uint64_t length = 0;
+            uint64_t used = 0;
+            uint32_t state = 0;
+            if (s3dfs_dev_locate(s->dev, i, &start, &length, &used, &state) != S3DFS_DEV_OK || state == S3DFS_SEG_FREE) {
+                continue;
+            }
+            uint64_t *p = (uint64_t *)realloc(ids, (n + 1) * sizeof(uint64_t));
+            if (!p) {
+                free(ids);
+                return S3DFS_ERR_NOMEM;
+            }
+            ids = p;
+            ids[n++] = i;
+        }
+        *ids_out = ids;
+        *n_out = n;
+        return S3DFS_OK;
+    }
     DIR *d = opendir(s->blocks_dir);
     if (!d) {
         return S3DFS_ERR_IO;
@@ -3081,9 +3291,15 @@ static int compact_unlocked(s3dfs_store *s)
                 return S3DFS_ERR_IO;
             }
         }
-        uint64_t id = s->next_block_id++;
-        if (id == 0) {
-            id = s->next_block_id++;
+        uint64_t id = 0;
+        rc = take_block_id(s, &id);
+        if (rc != S3DFS_OK) {
+            for (uint32_t pi = 0; pi < s->page_n; pi++) {
+                free(images[pi]);
+            }
+            free(images);
+            free(old_ids);
+            return rc;
         }
         rc = open_block_for_write(s, id, 0);
         if (rc != S3DFS_OK) {
@@ -3123,6 +3339,9 @@ static int compact_unlocked(s3dfs_store *s)
         }
         free(zeros);
         lane_of(s)->size = cursor;
+        if (dev_note(s, lane_of(s)->block_id, cursor) != S3DFS_OK) {
+            rc = S3DFS_ERR_IO;
+        }
         s->stats.bytes_on_disk = cursor;
         lane_of(s)->page_cached = UINT32_MAX;
         free(lane_of(s)->page_slots);
@@ -3178,9 +3397,10 @@ static int compact_unlocked(s3dfs_store *s)
         if (lane_of(s)->fd >= 0 && old_ids[i] == new_id) {
             continue;
         }
-        char path[4096];
-        block_path(s, old_ids[i], path, sizeof(path));
-        unlink(path);
+        if (block_drop(s, old_ids[i]) != S3DFS_OK) {
+            free(old_ids);
+            return S3DFS_ERR_IO;
+        }
     }
     free(old_ids);
     s->dead_bytes = 0;
@@ -3243,7 +3463,13 @@ int s3dfs_scan(s3dfs_store *s, s3dfs_scan_cb cb, void *user)
             }
         }
         int include_buf = (lane_of(s)->fd >= 0 && ids[i] == lane_of(s)->block_id);
-        rc = scan_block_records(s, ids[i], end, include_buf, cb, user);
+        if (include_buf) {
+            rc = scan_block_records(s, ids[i], end, include_buf, cb, user);
+        } else {
+            pthread_mutex_unlock(&s->mu);
+            rc = scan_block_records(s, ids[i], end, 0, cb, user);
+            pthread_mutex_lock(&s->mu);
+        }
         if (rc != S3DFS_OK) {
             free(ids);
             pthread_mutex_unlock(&s->mu);
@@ -3276,12 +3502,13 @@ static int audit_block(s3dfs_store *s, uint64_t id, uint64_t file_end, s3dfs_aud
     while (off + 8 <= file_end) {
         if (off + S3DFS_PAGE_ON_DISK <= file_end) {
             uint8_t header[S3DFS_PAGE_HEADER];
-            char path[4096];
-            block_path(s, id, path, sizeof(path));
-            int fd = open(path, O_RDONLY);
+            int fd = -1;
+            int own = 0;
+            uint64_t base = 0;
             int is_page = 0;
             int header_bad = 0;
-            if (fd >= 0 && pread(fd, header, S3DFS_PAGE_HEADER, (off_t)off) == S3DFS_PAGE_HEADER &&
+            if (open_block_fd(s, id, 0, &fd, &own, &base) == S3DFS_OK &&
+                pread(fd, header, S3DFS_PAGE_HEADER, (off_t)(base + off)) == S3DFS_PAGE_HEADER &&
                 rd_u16(header) == S3DFS_TAG_RECID_V1) {
                 is_page = 1;
                 uint64_t first = 0;
@@ -3289,7 +3516,7 @@ static int audit_block(s3dfs_store *s, uint64_t id, uint64_t file_end, s3dfs_aud
                     header_bad = 1;
                 }
             }
-            if (fd >= 0) {
+            if (own && fd >= 0) {
                 close(fd);
             }
             if (is_page) {
@@ -3301,15 +3528,14 @@ static int audit_block(s3dfs_store *s, uint64_t id, uint64_t file_end, s3dfs_aud
             }
         }
         uint8_t head[8];
-        char path[4096];
-        block_path(s, id, path, sizeof(path));
-        int same = (lane_of(s)->fd >= 0 && id == lane_of(s)->block_id);
-        int fd = same ? lane_of(s)->fd : open(path, O_RDONLY);
-        if (fd < 0) {
+        int fd = -1;
+        int own = 0;
+        uint64_t base = 0;
+        if (open_block_fd(s, id, 0, &fd, &own, &base) != S3DFS_OK) {
             return S3DFS_ERR_IO;
         }
-        ssize_t nread = pread(fd, head, 8, (off_t)off);
-        if (!same) {
+        ssize_t nread = pread(fd, head, 8, (off_t)(base + off));
+        if (own) {
             close(fd);
         }
         if (nread != 8) {
@@ -3329,15 +3555,18 @@ static int audit_block(s3dfs_store *s, uint64_t id, uint64_t file_end, s3dfs_aud
         if (!raw) {
             return S3DFS_ERR_NOMEM;
         }
-        int read_fd = same ? lane_of(s)->fd : open(path, O_RDONLY);
-        if (read_fd < 0 || pread(read_fd, raw, total, (off_t)off) != (ssize_t)total) {
+        int read_fd = -1;
+        int read_own = 0;
+        uint64_t read_base = 0;
+        if (open_block_fd(s, id, 0, &read_fd, &read_own, &read_base) != S3DFS_OK ||
+            pread(read_fd, raw, total, (off_t)(read_base + off)) != (ssize_t)total) {
             free(raw);
-            if (read_fd >= 0 && !same) {
+            if (read_own && read_fd >= 0) {
                 close(read_fd);
             }
             return S3DFS_ERR_IO;
         }
-        if (!same) {
+        if (read_own) {
             close(read_fd);
         }
         s3dfs_rec_view view;
@@ -3370,14 +3599,10 @@ int s3dfs_audit(s3dfs_store *s, s3dfs_audit_report *out)
     }
     for (uint32_t i = 0; i < n; i++) {
         uint64_t end = 0;
-        char path[4096];
-        block_path(s, ids[i], path, sizeof(path));
-        struct stat st;
-        if (stat(path, &st) != 0) {
+        if (block_used_bytes(s, ids[i], &end) != S3DFS_OK) {
             rc = S3DFS_ERR_IO;
             break;
         }
-        end = (uint64_t)st.st_size;
         if (lane_of(s)->fd >= 0 && ids[i] == lane_of(s)->block_id && lane_of(s)->size + lane_of(s)->buf_used > end) {
             end = lane_of(s)->size + lane_of(s)->buf_used;
         }
@@ -3425,6 +3650,8 @@ static void sync_job(void *arg)
         int failed = fsync(lane_of(s)->fd) != 0;
         s3dfs_store_io_end(s);
         if (failed) {
+            rc = S3DFS_ERR_IO;
+        } else if (sync_device_table(s) != S3DFS_OK) {
             rc = S3DFS_ERR_IO;
         } else {
             s->stats.fsyncs++;

@@ -76,6 +76,7 @@ describe('lost objects', () => {
       expect(report.lost).toBe(1);
       expect(cluster.lostCount()).toBe(1);
       expect(serviceHealthy(true, cluster.layout(), cluster.lostCount())).toBe(false);
+      expect(serviceHealthy(true, { ok: true, strict: true, dataReplicas: 3, liveBlocks: 3, failureDomains: 3, reasons: [] }, 0, 1)).toBe(false);
     } finally {
       globalThis.fetch = previous;
     }

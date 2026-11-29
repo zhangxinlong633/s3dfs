@@ -33,6 +33,10 @@ typedef struct s3dfs_options {
     uint32_t buffer_size; /* default 1 MiB group-commit buffer */
     int fsync_on_flush;   /* default 1 */
     int writers;          /* open block files, one write thread each; default 8, max 32 */
+    /* 空指针：仍用 data_dir/blocks 里的 .blk。有路径：这些块改写到设备上的连续段。 */
+    const char *device_path;
+    uint64_t device_bytes; /* 路径是空文件时，先扩到这个大小再格式化 */
+    int device_format;     /* 非 0 才重写已有盘头 */
 } s3dfs_options;
 
 typedef struct s3dfs_stats {

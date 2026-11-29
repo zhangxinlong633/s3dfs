@@ -26,5 +26,6 @@ typedef void (*stage_indexed_fn)(stage_job *job);
 int stage_start(s3dfs_store *store, const char *host, int port, int net_threads, int blk_threads, int backend_port,
                 const char *access_key, const char *secret, stage_indexed_fn indexed);
 int stage_reply(uint64_t id, int status);
+void stage_stop(void);
 
 #endif

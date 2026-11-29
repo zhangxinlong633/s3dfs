@@ -27,6 +27,12 @@ export interface NativeOptions {
   fsyncOnFlush?: boolean;
   writeThreads?: number;
   writeBlocks?: number;
+  /** 设备文件路径。不传时块仍写在 dataDir/blocks 的 .blk 里。 */
+  device?: string;
+  /** 设备路径是空文件时，先把它扩到这个字节数再格式化。 */
+  deviceBytes?: number;
+  /** 为 true 时重写已有盘头。已有数据的设备不要打开这个开关。 */
+  deviceFormat?: boolean;
 }
 
 export type CompressType = 'none' | 'zstd' | 'gzip';
@@ -107,12 +113,13 @@ interface NativeStore {
   head(key: string, locator: ExtentLocator): ObjectMeta | null;
   tombstone(key: string): void;
   scan(): ScanEntry[];
+  scanAsync(): Promise<ScanEntry[]>;
   audit(): { records: number; bad: number; bytes: number };
   flush(): void;
   sync(): void;
   compact(): StoreStats;
   stats(): StoreStats;
-  serve(host: string, port: number, onRequest: (req: { method: string; url: string; headers: Record<string, string>; body: Buffer }) => { status: number; body?: string | Buffer; headers?: Record<string, string> }): number;
+  serve(host: string, port: number, onRequest: (req: { method: string; url: string; headers: Record<string, string>; body: Buffer }) => { status: number; body?: string | Buffer; headers?: Record<string, string> } | Promise<{ status: number; body?: string | Buffer; headers?: Record<string, string> }>): number;
   serveStages(options: { port: number; backend: number; netThreads: number; blkThreads: number; accessKey: string; secret: string }, onIndexed: (job: StageJob) => void): void;
   stageReply(id: number, status?: number): void;
   close(): void;
@@ -195,6 +202,10 @@ export class Store {
 
   scan(): ScanEntry[] {
     return this.inner.scan();
+  }
+
+  scanAsync(): Promise<ScanEntry[]> {
+    return this.inner.scanAsync();
   }
 
   audit(): { records: number; bad: number; bytes: number } {

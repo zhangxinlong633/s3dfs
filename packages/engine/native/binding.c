@@ -12,6 +12,8 @@
 #include "s3dfs.h"
 #include "stage.h"
 
+static napi_threadsafe_function g_stage_fn;
+
 typedef struct byte_part {
     napi_ref ref;
     const uint8_t *data;
@@ -1143,87 +1145,201 @@ static int scan_cb(void *user, const char *key, uint32_t key_len, const s3dfs_lo
     return 0;
 }
 
+static void free_collect(scan_collect *collected)
+{
+    size_t i;
+    for (i = 0; i < collected->n; i++) {
+        free(collected->items[i].key);
+    }
+    free(collected->items);
+    collected->items = NULL;
+    collected->n = 0;
+    collected->cap = 0;
+}
+
+static uint32_t fold_hash(const char *key, uint32_t len)
+{
+    uint32_t h = 2166136261u;
+    uint32_t i;
+    for (i = 0; i < len; i++) {
+        h ^= (unsigned char)key[i];
+        h *= 16777619u;
+    }
+    return h ? h : 1u;
+}
+
+typedef struct fold_slot {
+    uint32_t hash;
+    size_t latest;
+    size_t order;
+} fold_slot;
+
+/** Latest record for each key, in first-seen order. Tombstones drop out. */
+static int fold_live(scan_collect *collected, size_t **keep_out, size_t *nkeep_out)
+{
+    size_t cap = 16;
+    size_t i;
+    size_t norder = 0;
+    size_t nkeep = 0;
+    fold_slot *slots;
+    size_t *order;
+    size_t *keep;
+    while (cap < collected->n * 2 + 16) {
+        cap *= 2;
+    }
+    slots = (fold_slot *)malloc(cap * sizeof(fold_slot));
+    order = (size_t *)malloc((collected->n ? collected->n : 1) * sizeof(size_t));
+    keep = (size_t *)malloc((collected->n ? collected->n : 1) * sizeof(size_t));
+    if (!slots || !order || !keep) {
+        free(slots);
+        free(order);
+        free(keep);
+        return -1;
+    }
+    for (i = 0; i < cap; i++) {
+        slots[i].latest = SIZE_MAX;
+    }
+    for (i = 0; i < collected->n; i++) {
+        scan_item *item = &collected->items[i];
+        uint32_t h = fold_hash(item->key, item->key_len);
+        size_t slot = h & (cap - 1);
+        for (;;) {
+            if (slots[slot].latest == SIZE_MAX) {
+                slots[slot].hash = h;
+                slots[slot].latest = i;
+                slots[slot].order = norder;
+                order[norder++] = i;
+                break;
+            }
+            if (slots[slot].hash == h) {
+                scan_item *prev = &collected->items[slots[slot].latest];
+                if (prev->key_len == item->key_len && memcmp(prev->key, item->key, item->key_len) == 0) {
+                    slots[slot].latest = i;
+                    order[slots[slot].order] = i;
+                    break;
+                }
+            }
+            slot = (slot + 1) & (cap - 1);
+        }
+    }
+    for (i = 0; i < norder; i++) {
+        if (!collected->items[order[i]].loc.tombstone) {
+            keep[nkeep++] = order[i];
+        }
+    }
+    free(slots);
+    free(order);
+    *keep_out = keep;
+    *nkeep_out = nkeep;
+    return 0;
+}
+
+static napi_value scan_to_js(napi_env env, scan_collect *collected)
+{
+    size_t *keep = NULL;
+    size_t nkeep = 0;
+    size_t i;
+    napi_value out;
+    if (fold_live(collected, &keep, &nkeep) != 0) {
+        return throw_rc(env, S3DFS_ERR_NOMEM);
+    }
+    napi_create_array_with_length(env, (uint32_t)nkeep, &out);
+    for (i = 0; i < nkeep; i++) {
+        napi_value row;
+        napi_value keyv;
+        scan_item *item = &collected->items[keep[i]];
+        napi_create_object(env, &row);
+        napi_create_string_utf8(env, item->key, item->key_len, &keyv);
+        napi_set_named_property(env, row, "key", keyv);
+        napi_set_named_property(env, row, "locator", loc_to_js(env, &item->loc));
+        napi_set_element(env, out, (uint32_t)i, row);
+    }
+    free(keep);
+    return out;
+}
+
 static napi_value Scan(napi_env env, napi_callback_info info)
 {
     size_t argc = 0;
     js_store *st = unwrap(env, info, &argc, NULL);
+    scan_collect collected;
+    napi_value out;
+    int rc;
     if (!st) {
         return NULL;
     }
-    scan_collect collected;
-    size_t i;
-    size_t j;
-    size_t nlive = 0;
-    int *live = NULL;
-    size_t *index = NULL;
-    size_t folded = 0;
-    napi_value out;
-    int rc;
     memset(&collected, 0, sizeof(collected));
     rc = s3dfs_scan(st->store, scan_cb, &collected);
     if (rc != S3DFS_OK) {
-        for (i = 0; i < collected.n; i++) {
-            free(collected.items[i].key);
-        }
-        free(collected.items);
+        free_collect(&collected);
         return throw_rc(env, rc);
     }
-    live = (int *)calloc(collected.n ? collected.n : 1, sizeof(int));
-    index = (size_t *)calloc(collected.n ? collected.n : 1, sizeof(size_t));
-    if (!live || !index) {
-        free(live);
-        free(index);
-        for (i = 0; i < collected.n; i++) {
-            free(collected.items[i].key);
-        }
-        free(collected.items);
+    out = scan_to_js(env, &collected);
+    free_collect(&collected);
+    return out;
+}
+
+typedef struct scan_async {
+    s3dfs_store *store;
+    scan_collect collected;
+    int rc;
+    napi_async_work work;
+    napi_deferred deferred;
+} scan_async;
+
+static void scan_exec(napi_env env, void *data)
+{
+    scan_async *job = (scan_async *)data;
+    (void)env;
+    memset(&job->collected, 0, sizeof(job->collected));
+    job->rc = s3dfs_scan(job->store, scan_cb, &job->collected);
+}
+
+static void scan_done(napi_env env, napi_status status, void *data)
+{
+    scan_async *job = (scan_async *)data;
+    if (status != napi_ok || job->rc != S3DFS_OK) {
+        napi_value err;
+        napi_create_string_utf8(env, "scan failed", NAPI_AUTO_LENGTH, &err);
+        napi_reject_deferred(env, job->deferred, err);
+    } else {
+        napi_resolve_deferred(env, job->deferred, scan_to_js(env, &job->collected));
+    }
+    free_collect(&job->collected);
+    napi_delete_async_work(env, job->work);
+    free(job);
+}
+
+static napi_value ScanAsync(napi_env env, napi_callback_info info)
+{
+    size_t argc = 0;
+    js_store *st = unwrap(env, info, &argc, NULL);
+    scan_async *job;
+    napi_value promise;
+    napi_value name;
+    if (!st) {
+        return NULL;
+    }
+    job = (scan_async *)calloc(1, sizeof(*job));
+    if (!job) {
         return throw_rc(env, S3DFS_ERR_NOMEM);
     }
-    for (i = 0; i < collected.n; i++) {
-        size_t found = folded;
-        for (j = 0; j < folded; j++) {
-            if (collected.items[index[j]].key_len == collected.items[i].key_len &&
-                memcmp(collected.items[index[j]].key, collected.items[i].key, collected.items[i].key_len) == 0) {
-                found = j;
-                break;
-            }
-        }
-        if (found == folded) {
-            index[folded] = i;
-            live[folded] = collected.items[i].loc.tombstone ? 0 : 1;
-            folded++;
-        } else {
-            index[found] = i;
-            live[found] = collected.items[i].loc.tombstone ? 0 : 1;
-        }
+    job->store = st->store;
+    if (napi_create_promise(env, &job->deferred, &promise) != napi_ok) {
+        free(job);
+        napi_throw_error(env, NULL, "scanAsync failed");
+        return NULL;
     }
-    for (i = 0; i < folded; i++) {
-        if (live[i]) {
-            nlive++;
-        }
+    napi_create_string_utf8(env, "s3dfs-scan", NAPI_AUTO_LENGTH, &name);
+    if (napi_create_async_work(env, NULL, name, scan_exec, scan_done, job, &job->work) != napi_ok ||
+        napi_queue_async_work(env, job->work) != napi_ok) {
+        napi_value err;
+        napi_create_string_utf8(env, "scanAsync failed", NAPI_AUTO_LENGTH, &err);
+        napi_reject_deferred(env, job->deferred, err);
+        free(job);
+        return promise;
     }
-    napi_create_array_with_length(env, (uint32_t)nlive, &out);
-    nlive = 0;
-    for (i = 0; i < folded; i++) {
-        napi_value row;
-        napi_value keyv;
-        if (!live[i]) {
-            continue;
-        }
-        napi_create_object(env, &row);
-        napi_create_string_utf8(env, collected.items[index[i]].key, collected.items[index[i]].key_len, &keyv);
-        napi_set_named_property(env, row, "key", keyv);
-        napi_set_named_property(env, row, "locator", loc_to_js(env, &collected.items[index[i]].loc));
-        napi_set_element(env, out, (uint32_t)nlive, row);
-        nlive++;
-    }
-    for (i = 0; i < collected.n; i++) {
-        free(collected.items[i].key);
-    }
-    free(collected.items);
-    free(live);
-    free(index);
-    return out;
+    return promise;
 }
 
 static napi_value Audit(napi_env env, napi_callback_info info)
@@ -1369,54 +1485,12 @@ static void append_header(char **extra, const char *name, const char *value)
     *extra = next;
 }
 
-static void http_fallback_js(napi_env env, napi_value fn, void *context, void *data)
+static void fill_http_reply(napi_env env, napi_value result, http_job *job)
 {
-    http_job *job = (http_job *)data;
-    napi_value req;
-    if (!job) {
+    napi_valuetype t;
+    napi_typeof(env, result, &t);
+    if (t != napi_object) {
         return;
-    }
-    napi_value headers;
-    napi_value argv[1];
-    napi_value global;
-    napi_value result;
-    napi_status call;
-    uint32_t i;
-    (void)context;
-    job->rc = -1;
-    if (!env || !fn || !job->method || !job->url) {
-        finish_http_job(job);
-        return;
-    }
-    napi_create_object(env, &req);
-    set_str(env, req, "method", job->method, NAPI_AUTO_LENGTH);
-    set_str(env, req, "url", job->url, NAPI_AUTO_LENGTH);
-    napi_create_object(env, &headers);
-    for (i = 0; i < (uint32_t)job->nheaders; i++) {
-        set_str(env, headers, job->names[i], job->values[i], NAPI_AUTO_LENGTH);
-    }
-    napi_set_named_property(env, req, "headers", headers);
-    {
-        napi_value body;
-        napi_create_buffer_copy(env, job->body_len, job->body ? job->body : (const uint8_t *)"", NULL, &body);
-        napi_set_named_property(env, req, "body", body);
-    }
-    argv[0] = req;
-    napi_get_global(env, &global);
-    call = napi_call_function(env, global, fn, 1, argv, &result);
-    if (call != napi_ok) {
-        napi_value exception;
-        napi_get_and_clear_last_exception(env, &exception);
-        finish_http_job(job);
-        return;
-    }
-    {
-        napi_valuetype t;
-        napi_typeof(env, result, &t);
-        if (t != napi_object) {
-            finish_http_job(job);
-            return;
-        }
     }
     {
         napi_value status;
@@ -1482,6 +1556,101 @@ static void http_fallback_js(napi_env env, napi_value fn, void *context, void *d
         }
     }
     job->rc = 0;
+}
+
+static napi_value http_promise_ok(napi_env env, napi_callback_info info)
+{
+    size_t argc = 1;
+    napi_value argv[1];
+    void *data = NULL;
+    http_job *job;
+    napi_get_cb_info(env, info, &argc, argv, NULL, &data);
+    job = (http_job *)data;
+    if (job && argc >= 1) {
+        fill_http_reply(env, argv[0], job);
+    }
+    if (job) {
+        finish_http_job(job);
+    }
+    return NULL;
+}
+
+static napi_value http_promise_fail(napi_env env, napi_callback_info info)
+{
+    void *data = NULL;
+    http_job *job;
+    napi_get_cb_info(env, info, NULL, NULL, NULL, &data);
+    job = (http_job *)data;
+    if (job) {
+        finish_http_job(job);
+    }
+    return NULL;
+}
+
+static void http_fallback_js(napi_env env, napi_value fn, void *context, void *data)
+{
+    http_job *job = (http_job *)data;
+    napi_value req;
+    if (!job) {
+        return;
+    }
+    napi_value headers;
+    napi_value argv[1];
+    napi_value global;
+    napi_value result;
+    napi_status call;
+    uint32_t i;
+    (void)context;
+    job->rc = -1;
+    if (!env || !fn || !job->method || !job->url) {
+        finish_http_job(job);
+        return;
+    }
+    napi_create_object(env, &req);
+    set_str(env, req, "method", job->method, NAPI_AUTO_LENGTH);
+    set_str(env, req, "url", job->url, NAPI_AUTO_LENGTH);
+    napi_create_object(env, &headers);
+    for (i = 0; i < (uint32_t)job->nheaders; i++) {
+        set_str(env, headers, job->names[i], job->values[i], NAPI_AUTO_LENGTH);
+    }
+    napi_set_named_property(env, req, "headers", headers);
+    {
+        napi_value body;
+        napi_create_buffer_copy(env, job->body_len, job->body ? job->body : (const uint8_t *)"", NULL, &body);
+        napi_set_named_property(env, req, "body", body);
+    }
+    argv[0] = req;
+    napi_get_global(env, &global);
+    call = napi_call_function(env, global, fn, 1, argv, &result);
+    if (call != napi_ok) {
+        napi_value exception;
+        napi_get_and_clear_last_exception(env, &exception);
+        finish_http_job(job);
+        return;
+    }
+    {
+        bool pending = false;
+        napi_is_promise(env, result, &pending);
+        if (pending) {
+            napi_value then_fn;
+            napi_value on_ok;
+            napi_value on_fail;
+            napi_value ignored;
+            napi_value args[2];
+            napi_create_function(env, "ok", NAPI_AUTO_LENGTH, http_promise_ok, job, &on_ok);
+            napi_create_function(env, "fail", NAPI_AUTO_LENGTH, http_promise_fail, job, &on_fail);
+            napi_get_named_property(env, result, "then", &then_fn);
+            args[0] = on_ok;
+            args[1] = on_fail;
+            if (napi_call_function(env, result, then_fn, 2, args, &ignored) != napi_ok) {
+                napi_value exception;
+                napi_get_and_clear_last_exception(env, &exception);
+                finish_http_job(job);
+            }
+            return;
+        }
+    }
+    fill_http_reply(env, result, job);
     finish_http_job(job);
 }
 
@@ -1614,6 +1783,11 @@ static void store_finalize(napi_env env, void *data, void *hint)
         free(slot);
         slot = next;
     }
+    if (g_stage_fn) {
+        napi_release_threadsafe_function(g_stage_fn, napi_tsfn_abort);
+        g_stage_fn = NULL;
+    }
+    stage_stop();
     if (st->store) {
         s3dfs_close(st->store);
     }
@@ -1639,6 +1813,11 @@ static napi_value Close(napi_env env, napi_callback_info info)
             s3dfs_write_abort(slot->writer);
             free(slot);
         }
+        if (g_stage_fn) {
+            napi_release_threadsafe_function(g_stage_fn, napi_tsfn_abort);
+            g_stage_fn = NULL;
+        }
+        stage_stop();
         if (st->store) {
             s3dfs_close(st->store);
             st->store = NULL;
@@ -1672,6 +1851,7 @@ static napi_value StoreCtor(napi_env env, napi_callback_info info)
     pthread_cond_init(&st->qcv, NULL);
     st->write_threads = 32;
     st->next_writer = 1;
+    char *device = NULL;
     dir = utf8_dup(env, args[0], NULL);
     if (!dir) {
         free(st);
@@ -1706,6 +1886,22 @@ static napi_value StoreCtor(napi_env env, napi_callback_info info)
                     opt.writers = n;
                 }
             }
+            if (named(env, args[1], "device", &pt, &prop) && pt == napi_string) {
+                device = utf8_dup(env, prop, NULL);
+                opt.device_path = device;
+            }
+            if (named(env, args[1], "deviceBytes", &pt, &prop) && pt == napi_number) {
+                int64_t n = 0;
+                napi_get_value_int64(env, prop, &n);
+                if (n > 0) {
+                    opt.device_bytes = (uint64_t)n;
+                }
+            }
+            if (named(env, args[1], "deviceFormat", &pt, &prop) && pt == napi_boolean) {
+                bool b = false;
+                napi_get_value_bool(env, prop, &b);
+                opt.device_format = b ? 1 : 0;
+            }
             if (named(env, args[1], "writeThreads", &pt, &prop) && pt == napi_number) {
                 int32_t n = 0;
                 napi_get_value_int32(env, prop, &n);
@@ -1717,6 +1913,7 @@ static napi_value StoreCtor(napi_env env, napi_callback_info info)
     }
     st->store = s3dfs_open(dir, &opt);
     free(dir);
+    free(device);
     if (!st->store) {
         pthread_mutex_destroy(&st->qmu);
         pthread_cond_destroy(&st->qcv);
@@ -1727,8 +1924,6 @@ static napi_value StoreCtor(napi_env env, napi_callback_info info)
     napi_wrap(env, jsthis, st, store_finalize, NULL, NULL);
     return jsthis;
 }
-
-static napi_threadsafe_function g_stage_fn;
 
 static void stage_post(stage_job *job)
 {
@@ -1856,6 +2051,7 @@ static napi_value Init(napi_env env, napi_value exports)
         {"head", NULL, Head, NULL, NULL, NULL, napi_default, NULL},
         {"tombstone", NULL, Tombstone, NULL, NULL, NULL, napi_default, NULL},
         {"scan", NULL, Scan, NULL, NULL, NULL, napi_default, NULL},
+        {"scanAsync", NULL, ScanAsync, NULL, NULL, NULL, napi_default, NULL},
         {"audit", NULL, Audit, NULL, NULL, NULL, napi_default, NULL},
         {"flush", NULL, Flush, NULL, NULL, NULL, napi_default, NULL},
         {"sync", NULL, Sync, NULL, NULL, NULL, napi_default, NULL},

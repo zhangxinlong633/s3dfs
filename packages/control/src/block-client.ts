@@ -12,6 +12,23 @@ function blockUrl(address: string, path: string): string {
   return `${base}${path}`;
 }
 
+const BLOCK_TIMEOUT_MS = 2000;
+
+async function fetchTimed(url: string, init: RequestInit | undefined, timeoutMs: number): Promise<Response> {
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: ac.signal });
+  } catch (err) {
+    if (ac.signal.aborted) {
+      throw new ControlError('BLOCK_UNAVAILABLE', `block timed out ${url}`);
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function locatorHeaders(key: string, loc?: ExtentLocator): Record<string, string> {
   const headers: Record<string, string> = {
     'x-s3dfs-key': encodeURIComponent(key),
@@ -43,10 +60,10 @@ export async function blockWriteBegin(address: string, key: string): Promise<{
   finish(meta: BlockPutMeta): Promise<ExtentLocator>;
   abort(): Promise<void>;
 }> {
-  const opened = await fetch(blockUrl(address, '/_s3dfs/block/write/begin'), {
+  const opened = await fetchTimed(blockUrl(address, '/_s3dfs/block/write/begin'), {
     method: 'POST',
     headers: { 'content-type': 'application/json', ...locatorHeaders(key) },
-  });
+  }, BLOCK_TIMEOUT_MS);
   if (!opened.ok) {
     throw new ControlError('BLOCK_UNAVAILABLE', `block write begin ${address} ${opened.status}`);
   }
@@ -54,23 +71,23 @@ export async function blockWriteBegin(address: string, key: string): Promise<{
   const headers = { 'content-type': 'application/octet-stream', 'x-s3dfs-write': id };
   return {
     async write(chunk: Buffer) {
-      const res = await fetch(blockUrl(address, '/_s3dfs/block/write/chunk'), { method: 'POST', headers, body: chunk });
+      const res = await fetchTimed(blockUrl(address, '/_s3dfs/block/write/chunk'), { method: 'POST', headers, body: chunk }, BLOCK_TIMEOUT_MS);
       if (!res.ok) {
         throw new ControlError('BLOCK_UNAVAILABLE', `block write chunk ${address} ${res.status}`);
       }
     },
     async finish(meta: BlockPutMeta) {
-      const res = await fetch(blockUrl(address, '/_s3dfs/block/write/finish'), {
+      const res = await fetchTimed(blockUrl(address, '/_s3dfs/block/write/finish'), {
         method: 'POST',
         headers: { ...headers, 'x-s3dfs-meta': encodeURIComponent(JSON.stringify(meta)) },
-      });
+      }, BLOCK_TIMEOUT_MS);
       if (!res.ok) {
         throw new ControlError('BLOCK_UNAVAILABLE', `block write finish ${address} ${res.status}`);
       }
       return (await res.json()) as ExtentLocator;
     },
     async abort() {
-      await fetch(blockUrl(address, '/_s3dfs/block/write/abort'), { method: 'POST', headers }).catch(() => undefined);
+      await fetchTimed(blockUrl(address, '/_s3dfs/block/write/abort'), { method: 'POST', headers }, BLOCK_TIMEOUT_MS).catch(() => undefined);
     },
   };
 }
@@ -88,11 +105,11 @@ export async function blockPut(
   if (meta) {
     headers['x-s3dfs-meta'] = encodeURIComponent(JSON.stringify(meta));
   }
-  const res = await fetch(blockUrl(address, '/_s3dfs/block/put'), {
+  const res = await fetchTimed(blockUrl(address, '/_s3dfs/block/put'), {
     method: 'POST',
     headers,
     body: value,
-  });
+  }, BLOCK_TIMEOUT_MS);
   if (!res.ok) {
     throw new ControlError('BLOCK_UNAVAILABLE', `block put ${address} ${res.status}: ${await res.text()}`);
   }
@@ -104,11 +121,12 @@ export async function blockGet(
   key: string,
   loc: ExtentLocator,
   range?: { start: number; end: number },
+  timeoutMs = BLOCK_TIMEOUT_MS,
 ): Promise<ObjectValue | null> {
   const query = range ? `&start=${range.start}&end=${range.end}` : '';
-  const res = await fetch(blockUrl(address, `/_s3dfs/block/get?key=${encodeURIComponent(key)}${query}`), {
+  const res = await fetchTimed(blockUrl(address, `/_s3dfs/block/get?key=${encodeURIComponent(key)}${query}`), {
     headers: locatorHeaders(key, loc),
-  });
+  }, timeoutMs);
   if (res.status === 404) {
     return null;
   }
@@ -125,10 +143,10 @@ export async function blockGet(
 }
 
 export async function blockHead(address: string, key: string, loc: ExtentLocator): Promise<Omit<ObjectValue, 'value'> | null> {
-  const res = await fetch(blockUrl(address, `/_s3dfs/block/head?key=${encodeURIComponent(key)}`), {
+  const res = await fetchTimed(blockUrl(address, `/_s3dfs/block/head?key=${encodeURIComponent(key)}`), {
     method: 'GET',
     headers: locatorHeaders(key, loc),
-  });
+  }, BLOCK_TIMEOUT_MS);
   if (res.status === 404) {
     return null;
   }
@@ -139,14 +157,14 @@ export async function blockHead(address: string, key: string, loc: ExtentLocator
 }
 
 export async function blockFlush(address: string): Promise<void> {
-  const res = await fetch(blockUrl(address, '/_s3dfs/block/flush'), { method: 'POST' });
+  const res = await fetchTimed(blockUrl(address, '/_s3dfs/block/flush'), { method: 'POST' }, BLOCK_TIMEOUT_MS);
   if (!res.ok) {
     throw new ControlError('BLOCK_UNAVAILABLE', `block flush ${address} ${res.status}`);
   }
 }
 
 export async function blockCompact(address: string): Promise<BlockStats> {
-  const res = await fetch(blockUrl(address, '/_s3dfs/block/compact'), { method: 'POST' });
+  const res = await fetchTimed(blockUrl(address, '/_s3dfs/block/compact'), { method: 'POST' }, BLOCK_TIMEOUT_MS);
   if (!res.ok) {
     throw new ControlError('BLOCK_UNAVAILABLE', `block compact ${address} ${res.status}: ${await res.text()}`);
   }
@@ -154,7 +172,7 @@ export async function blockCompact(address: string): Promise<BlockStats> {
 }
 
 export async function blockStats(address: string): Promise<BlockStats> {
-  const res = await fetch(blockUrl(address, '/_s3dfs/block/stats'));
+  const res = await fetchTimed(blockUrl(address, '/_s3dfs/block/stats'), undefined, BLOCK_TIMEOUT_MS);
   if (!res.ok) {
     throw new ControlError('BLOCK_UNAVAILABLE', `block stats ${address} ${res.status}`);
   }
@@ -162,18 +180,18 @@ export async function blockStats(address: string): Promise<BlockStats> {
 }
 
 export async function blockTombstone(address: string, key: string): Promise<void> {
-  const res = await fetch(blockUrl(address, '/_s3dfs/block/delete'), {
+  const res = await fetchTimed(blockUrl(address, '/_s3dfs/block/delete'), {
     method: 'POST',
     headers: { 'content-type': 'application/json', ...locatorHeaders(key) },
     body: JSON.stringify({ key }),
-  });
+  }, BLOCK_TIMEOUT_MS);
   if (!res.ok && res.status !== 404) {
     throw new ControlError('BLOCK_UNAVAILABLE', `block tombstone ${address} ${res.status}`);
   }
 }
 
-export async function blockScan(address: string): Promise<{ key: string; locator: ExtentLocator }[]> {
-  const res = await fetch(blockUrl(address, '/_s3dfs/block/scan'));
+export async function blockScan(address: string, timeoutMs = 10 * 60 * 1000): Promise<{ key: string; locator: ExtentLocator }[]> {
+  const res = await fetchTimed(blockUrl(address, '/_s3dfs/block/scan'), undefined, timeoutMs);
   if (!res.ok) {
     throw new ControlError('BLOCK_UNAVAILABLE', `block scan ${address} ${res.status}`);
   }

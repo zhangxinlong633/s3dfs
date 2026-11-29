@@ -49,7 +49,7 @@ export class AdminController {
   async repair(@Req() req: Request) {
     this.allow(req);
     const report = await this.engine.repair();
-    return { ok: true, report, stats: await this.engine.stats() };
+    return { ok: true, report };
   }
 
   @Post('bucket-limits')

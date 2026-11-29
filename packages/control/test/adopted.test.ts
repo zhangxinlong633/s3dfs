@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { ObjectCluster, tightestDisks } from '../src/cluster.ts';
 import { NodeRegistry } from '../src/registry.ts';
+import { ControlError } from '../src/types.ts';
 import type { IndexClient, ScanResult } from '../src/kv-client.ts';
 
 class MemIndex {
@@ -75,6 +76,74 @@ describe('bad locator', () => {
     try {
       const got = await cluster(kv).get('logs', 'a.txt');
       expect(got?.value.toString('utf8')).toBe('good');
+    } finally {
+      globalThis.fetch = previous;
+    }
+  });
+});
+
+describe('unreadable copy', () => {
+  test('get fails closed when every locator is missing on the block', async () => {
+    const previous = globalThis.fetch;
+    globalThis.fetch = (async () => new Response(null, { status: 404 })) as typeof fetch;
+    const kv = new MemIndex();
+    await kv.put('logs/a.txt', Buffer.from(JSON.stringify({ ...locator, replicaCount: 1 })));
+    try {
+      await expect(cluster(kv).get('logs', 'a.txt')).rejects.toBeInstanceOf(ControlError);
+    } finally {
+      globalThis.fetch = previous;
+    }
+  });
+
+  test('a block scan keeps the record the index can no longer read', async () => {
+    const previous = globalThis.fetch;
+    const deleted: string[] = [];
+    globalThis.fetch = (async (url: string | URL, init?: RequestInit) => {
+      const target = String(url);
+      if (target.includes('/_s3dfs/block/scan')) {
+        return new Response(
+          JSON.stringify([
+            {
+              key: 'logs/a.txt',
+              locator: {
+                chained: false,
+                crc: 0,
+                mtimeMs: 1,
+                size: 4,
+                generation: 2,
+                extentCount: 1,
+                recId: 2,
+                compressType: 'none',
+              },
+            },
+          ]),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      if (target.includes('/_s3dfs/block/delete')) {
+        deleted.push(target);
+        return new Response('ok', { status: 200 });
+      }
+      const headers = init?.headers as Record<string, string> | undefined;
+      const loc = decodeURIComponent(headers?.['x-s3dfs-locator'] ?? '');
+      if (loc.includes('"recId":2')) {
+        return new Response(Buffer.from('good'), { status: 200 });
+      }
+      return new Response(null, { status: 404 });
+    }) as typeof fetch;
+    const kv = new MemIndex();
+    await kv.put('logs/a.txt', Buffer.from(JSON.stringify({ ...locator, replicaCount: 1, recId: 99 })));
+    await kv.put('$lost/logs/a.txt', Buffer.from('{"v":1}'));
+    await kv.put('$back/a', Buffer.from(JSON.stringify({ nodeId: 'a', address: '10.0.0.1:9100' })));
+    try {
+      const report = await cluster(kv).admitReturns();
+      expect(report).toEqual([{ nodeId: 'a', kept: 1, removed: 0 }]);
+      expect(deleted).toEqual([]);
+      expect(kv.map.has('$lost/logs/a.txt')).toBe(false);
+      expect(kv.map.has('$back/a')).toBe(false);
+      const saved = JSON.parse(kv.map.get('logs/a.txt')!.toString('utf8')) as { recId: number };
+      expect(saved.recId).toBe(2);
+      expect((await cluster(kv).get('logs', 'a.txt'))?.value.toString('utf8')).toBe('good');
     } finally {
       globalThis.fetch = previous;
     }

@@ -33,6 +33,7 @@ typedef struct s3dfs_lane {
     int fd;
     uint64_t block_id;
     uint64_t size;
+    uint64_t base; /* 设备上这段的起点。目录里的 .blk 是 0，段内偏移不用改。 */
     uint8_t *buf;
     uint32_t buf_used;
     int pending_sync;
@@ -67,6 +68,8 @@ void s3dfs_stat_max(uint64_t *max_value, uint64_t value);
 struct s3dfs_store {
     char data_dir[4096];
     char blocks_dir[4096];
+    char device_path[4096];
+    struct s3dfs_dev *dev;
     uint64_t block_size;
     uint32_t buffer_size;
     int fsync_on_flush;

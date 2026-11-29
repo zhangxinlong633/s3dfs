@@ -42,7 +42,7 @@ function preferMeta(current: KVMeta | null, found: KVMeta | null): KVMeta | null
 }
 
 const REPAIR_NOTE =
-  '大约每小时从一台同伴那里补一段 key，主分片和副本轮流，按较新的 mtime 写入。主节点不可达时，偏好列表里第一个还活着的节点按写法定人数把数据写入副本。';
+  '大约每 30 秒从一台同伴那里补一段 key，主分片和副本轮流，按较新的 mtime 写入。一次最多补 1 秒。主节点不可达时，偏好列表里第一个还活着的节点按写法定人数把数据写入副本。';
 
 export class DLevelDB {
   readonly config: DLevelDBConfig;
@@ -105,7 +105,7 @@ export class DLevelDB {
       void db.ring.stabilize().catch(() => undefined);
     }, config.stabilizeIntervalMs);
     db.stabilizeTimer.unref();
-    const repairEvery = 60 * 60 * 1000;
+    const repairEvery = 30 * 1000;
     db.repairTimer = setInterval(() => {
       void db.repairOnJoin().catch(() => undefined);
     }, repairEvery);
@@ -500,7 +500,7 @@ export class DLevelDB {
     const followers = prefs.slice(1, n);
     await this.copiesUntil(
       followers.map((vnode) => () => this.replicateDelete(vnode, primary.id, key)),
-      followers.length,
+      this.writeQuorum() - 1,
     );
     return deleted;
   }
@@ -761,12 +761,13 @@ export class DLevelDB {
     }
   }
 
-  /** Copy one page of keys this node is responsible for from one live peer. */
+  /** Copy pages of keys this node is responsible for from one live peer. */
   async repairOnJoin(): Promise<void> {
     if (this.repairing || this.closed) {
       return;
     }
     this.repairing = true;
+    const deadline = Date.now() + 1000;
     try {
       const remotes = this.scanTargets().filter((addr) => !this.isLocal(addr));
       if (remotes.length === 0) {
@@ -778,7 +779,9 @@ export class DLevelDB {
         return;
       }
       const vnodeIds = this.ring.sortedKnown().map((vnode) => vnode.id);
-      await this.repairFrom(addr, vnodeIds);
+      do {
+        await this.repairFrom(addr, vnodeIds);
+      } while (!this.closed && Date.now() < deadline);
     } catch {
       // This peer can be down. Another live peer still has the copies.
     } finally {

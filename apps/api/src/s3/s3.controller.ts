@@ -138,10 +138,15 @@ export class S3Controller {
         const lost = await this.engine.syncLost();
         const lostKeys = await this.engine.lostKeys();
         const zones = this.engine.zoneDisks();
-        const ok = serviceHealthy(indexOk, layout, lost);
+        const missingIndexes = await this.engine.missingIndexes();
+        const reasons = [...layout.reasons];
+        if (missingIndexes.length > 0) {
+          reasons.push(`index nodes unreachable: ${missingIndexes.join(',')}`);
+        }
+        const ok = serviceHealthy(indexOk, layout, lost, missingIndexes.length);
         status = ok ? 200 : 503;
-        void postAlerts(process.env.S3DFS_ALERT_URL, alertBodies({ lostKeys, layoutOk: layout.ok, reasons: layout.reasons })).catch(() => undefined);
-        res.status(status).json({ indexOk, lost, lostKeys, zones, ...layout, layout, ok });
+        void postAlerts(process.env.S3DFS_ALERT_URL, alertBodies({ lostKeys, layoutOk: layout.ok, reasons })).catch(() => undefined);
+        res.status(status).json({ indexOk, lost, lostKeys, zones, ...layout, reasons, missingIndexes, layout, ok });
         return;
       }
       if (url.pathname === '/_s3dfs/timing' && req.method === 'GET') {

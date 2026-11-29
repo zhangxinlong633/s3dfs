@@ -102,9 +102,11 @@ export class NodeRegistry {
 
   async checkAll(): Promise<BlockHealth[]> {
     await this.loadFromIndex();
+    const checks = await Promise.all(
+      this.list().map(async (node) => ({ node, health: await blockHealth(node.address) })),
+    );
     const results: BlockHealth[] = [];
-    for (const node of this.list()) {
-      const health = await blockHealth(node.address);
+    for (const { node, health } of checks) {
       const next: BlockNodeInfo = health
         ? {
             nodeId: health.nodeId || node.nodeId,

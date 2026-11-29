@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { putSpan, type PutSpan } from 'dleveldb';
+import type { PutSpan } from 'dleveldb';
 import { blockCompact, blockFlush, blockGet, blockHead, blockPut, blockScan, blockTombstone, blockWriteBegin, type BlockPutMeta } from './block-client.js';
 import { relayChunks } from './stream.js';
 import { compressValue, crc32, decompressValue, parseCompressType, type CompressType } from './compress.js';
@@ -108,8 +108,8 @@ export function tightestDisks(
   });
 }
 
-export function serviceHealthy(indexOk: boolean, layout: LayoutReport, lost: number): boolean {
-  return indexOk && (!layout.strict || layout.ok) && lost === 0;
+export function serviceHealthy(indexOk: boolean, layout: LayoutReport, lost: number, missingIndexes = 0): boolean {
+  return indexOk && missingIndexes === 0 && (!layout.strict || layout.ok) && lost === 0;
 }
 
 export interface RepairReport {
@@ -610,6 +610,7 @@ export class ObjectCluster {
     const span: PutSpan = { getUs: 0, writeUs: 0, local: 0, proxy: 0 };
     const indexStarted = process.hrtime.bigint();
     const direct = this.kv as { putNow?(key: string, value: Buffer): void };
+    const { putSpan } = await import('dleveldb');
     try {
       if (direct.putNow) {
         const writeIndex = direct.putNow.bind(direct);
@@ -841,8 +842,9 @@ export class ObjectCluster {
         last = err;
       }
     }
-    if (locs.length > 0 && last) {
-      throw new ControlError('BLOCK_UNAVAILABLE', `all data replicas failed for ${bucket}/${key}: ${String(last)}`);
+    if (locs.length > 0) {
+      const why = last ? String(last) : 'every copy is missing on its block';
+      throw new ControlError('BLOCK_UNAVAILABLE', `all data replicas failed for ${bucket}/${key}: ${why}`);
     }
     return null;
   }
@@ -882,10 +884,10 @@ export class ObjectCluster {
         last = err;
       }
     }
-    if (last) {
-      throw new ControlError('BLOCK_UNAVAILABLE', `ranged read failed for ${bucket}/${key}: ${String(last)}`);
-    }
-    return null;
+    throw new ControlError(
+      'BLOCK_UNAVAILABLE',
+      `ranged read failed for ${bucket}/${key}: ${last ? String(last) : 'every copy is missing on its block'}`,
+    );
   }
 
   async head(bucket: string, key: string): Promise<Omit<ObjectValue, 'value'> | null> {
@@ -1124,6 +1126,7 @@ export class ObjectCluster {
         if (!listed.truncated) {
           break;
         }
+        await new Promise((resolve) => setImmediate(resolve));
       }
     } catch {
       acc.objects = 0;
@@ -1218,6 +1221,14 @@ export class ObjectCluster {
       await this.noteLost(objectKey);
       return 'lost';
     }
+    const source = await this.readableLocator(objectKey, liveLocs);
+    if (!source) {
+      if (away.length > 0) {
+        return 'skipped';
+      }
+      await this.noteLost(objectKey);
+      return 'lost';
+    }
     if (downLocs.length === 0 && (liveLocs.length >= wanted || liveLocs.length + away.length >= this.dataReplicas)) {
       await this.clearLost(objectKey);
       return 'alreadyOk';
@@ -1230,7 +1241,6 @@ export class ObjectCluster {
       if (targets.length === 0) {
         return 'failed';
       }
-      const source = liveLocs[0]!;
       if (source.size > 1_048_576) {
         for (const node of targets) {
           try {
@@ -1300,6 +1310,37 @@ export class ObjectCluster {
     }
     await this.clearLost(objectKey);
     return downLocs.length > 0 || accepted.length > 0 ? 'repaired' : 'alreadyOk';
+  }
+
+  /** A live node can still hold bytes that do not match the index. One readable copy is enough to keep the object. */
+  private async readableLocator(objectKey: string, locs: ObjectLocator[]): Promise<ObjectLocator | null> {
+    for (const loc of locs) {
+      try {
+        if (loc.size > 1_048_576) {
+          const end = Math.min(loc.size, 1_048_576) - 1;
+          const part = await this.readBytes(loc.address, loc.dataKey ?? objectKey, loc, { start: 0, end });
+          if (part && part.value.length > 0) {
+            return loc;
+          }
+          continue;
+        }
+        const got = await this.readBytes(loc.address, loc.dataKey ?? objectKey, loc);
+        if (!got) {
+          continue;
+        }
+        const value = decompressValue(got.value, loc.compressType ?? 'none');
+        if (loc.size && value.length !== loc.size) {
+          continue;
+        }
+        if (loc.crc && crc32(value) !== loc.crc) {
+          continue;
+        }
+        return loc;
+      } catch {
+        continue;
+      }
+    }
+    return null;
   }
 
   private async copyRanges(
@@ -1445,8 +1486,59 @@ export class ObjectCluster {
   }
 
   /**
+   * The index still names this object, but none of those locators can be read.
+   * A block scan found a different record for the same key. Keep that record and
+   * point the index at it. Deleting it would drop the last copy.
+   */
+  private async reclaimUnreadable(
+    objectKey: string,
+    notice: { nodeId: string; address: string },
+    found: ExtentLocator,
+  ): Promise<'keep' | 'drop'> {
+    if (!isVisibleObjectKey(objectKey) || !found?.recId) {
+      return 'drop';
+    }
+    const locs = await this.locators(objectKey);
+    if (locs.length === 0 || locs[0]?.v !== 3) {
+      return 'drop';
+    }
+    const liveIds = new Set(this.registry.live().map((node) => node.nodeId));
+    const liveLocs = locs.filter((loc) => liveIds.has(loc.nodeId));
+    if (liveLocs.length > 0 && (await this.readableLocator(objectKey, liveLocs))) {
+      return 'drop';
+    }
+    const candidate: ObjectLocator = {
+      v: 3,
+      replica: 0,
+      replicaCount: 1,
+      nodeId: notice.nodeId,
+      address: notice.address,
+      recId: found.recId,
+      chained: found.chained,
+      generation: found.generation || 1,
+      extentCount: found.extentCount || 1,
+      size: found.size,
+      storedSize: found.size,
+      compressType: found.compressType || 'none',
+      crc: found.crc,
+      mtimeMs: found.mtimeMs,
+      dataKey: objectKey,
+    };
+    if (!(await this.readableLocator(objectKey, [candidate]))) {
+      return 'drop';
+    }
+    for (const loc of locs) {
+      await this.kv.delete(locatorKey(objectKey, loc.replica));
+    }
+    await this.kv.put(objectKey, Buffer.from(JSON.stringify(candidate)));
+    await this.clearLost(objectKey);
+    return 'keep';
+  }
+
+  /**
    * A block node wrote `$back/<nodeId>` after opening its disks.
-   * Records whose recId is still in the index are kept. The rest are tombstoned.
+   * Records whose recId is still in the index are kept. A record the index
+   * does not name is tombstoned, unless it is the only readable copy of an object.
    */
   async admitReturns(): Promise<{ nodeId: string; kept: number; removed: number }[]> {
     if (this.admitting) {
@@ -1516,10 +1608,18 @@ export class ObjectCluster {
         draining: false,
       });
       this.registry.noteDraining(notice.nodeId, false);
-      await this.kv.delete(maintKey(notice.nodeId));
+      try {
+        await this.kv.delete(maintKey(notice.nodeId));
+      } catch {
+        // 记账删除失败不能中断副本清点。
+      }
       let kept = 0;
       let removed = 0;
+      let seen = 0;
       for (const record of records) {
+        if ((seen++ & 63) === 0) {
+          await new Promise((resolve) => setImmediate(resolve));
+        }
         const recId = record.locator?.recId ?? 0;
         if (!recId) {
           continue;
@@ -1527,6 +1627,11 @@ export class ObjectCluster {
         if (referenced.has(`${notice.nodeId}/${recId}`)) {
           kept++;
           await this.dropIndex(`${GC_PREFIX}${notice.nodeId}/${recId}`);
+          continue;
+        }
+        const reclaim = await this.reclaimUnreadable(record.key, notice, record.locator as ExtentLocator);
+        if (reclaim === 'keep') {
+          kept++;
           continue;
         }
         if (!this.canTombstone(notice.nodeId)) {
@@ -1560,7 +1665,11 @@ export class ObjectCluster {
           // Leave any ticket in place and try on the next announce.
         }
       }
-      await this.kv.delete(notice.key);
+      try {
+        await this.kv.delete(notice.key);
+      } catch {
+        // 通知还在，下一轮会再走一遍。
+      }
       reports.push({ nodeId: notice.nodeId, kept, removed });
     }
     return reports;

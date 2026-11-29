@@ -43,7 +43,7 @@ value          size bytes
 - Chord 的 `findSuccessor`、stabilize、finger 只使用仍然活着的 vnode。
 - 主副本不可达时，偏好列表里第一个还活着的节点在剩余副本达到写法定人数时接受 Put，数据写进该主 vnode 的副本库。
 - 读取顺序：本机所有 shard → 本机所有已发现的 replica 目录 → 其他节点的 `get-any` / `head-any`。
-- `repairOnJoin` 在加入环之后以及每个稳定周期运行。本机负责的 key 会从其他存活节点的主分片和副本里按较新的 `mtime` 补齐。
+- `repairOnJoin` 在加入环之后以及大约每 30 秒运行，一次最多 1 秒。本机负责的 key 会从其他存活节点的主分片和副本里按较新的 `mtime` 补齐。
 
 ## HTTP RPC
 
