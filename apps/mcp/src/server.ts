@@ -3,13 +3,21 @@ import type { Variables } from '@modelcontextprotocol/sdk/shared/uriTemplate.js'
 import { z } from 'zod';
 import { S3dfsClient } from './client.ts';
 import { S3dfsApiError } from './errors.ts';
+import { AgentMemory } from './memory.ts';
 
 const INSTRUCTIONS = [
   'This server calls an existing S3DFS HTTP API. It does not store bytes itself.',
   'Object tools use the S3 API. Cluster tools use /_s3dfs/.',
-  'put_object and get_object stop at S3DFS_MCP_MAX_OBJECT_BYTES, 1 MiB unless configured otherwise. Larger objects stay on the S3 API.',
+  'Memory tools store agent notes as objects in the memory bucket. Search before answering about prior facts, and write a note when a fact should survive this conversation.',
+  'put_object, get_object, and memory text stop at S3DFS_MCP_MAX_OBJECT_BYTES, 1 MiB unless configured otherwise.',
   'run_patrol may repair replicas, compact, flush, or scale up. It does not delete objects or scale down.',
 ].join(' ');
+
+export interface MemoryOptions {
+  bucket?: string;
+  namespace?: string;
+  now?: () => Date;
+}
 
 function textResult(value: unknown): { content: [{ type: 'text'; text: string }] } {
   return { content: [{ type: 'text', text: JSON.stringify(value, null, 2) }] };
@@ -68,7 +76,8 @@ const readOnly = { readOnlyHint: true, destructiveHint: false, idempotentHint: t
 const write = { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true };
 const remove = { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true };
 
-export function createS3dfsMcpServer(client: S3dfsClient): McpServer {
+export function createS3dfsMcpServer(client: S3dfsClient, memoryOptions: MemoryOptions = {}): McpServer {
+  const memory = new AgentMemory(client, memoryOptions.bucket ?? 'agent-memory', memoryOptions.namespace ?? 'default', memoryOptions.now);
   const server = new McpServer({ name: 's3dfs', version: '0.1.0' }, { instructions: INSTRUCTIONS });
 
   const tool = (
@@ -193,6 +202,65 @@ export function createS3dfsMcpServer(client: S3dfsClient): McpServer {
       }),
   );
 
+  tool(
+    'memory_write',
+    'Remember one fact. PUT /{memory-bucket}/{namespace}/{key} as JSON. The same key is replaced. The default bucket is agent-memory and the default namespace is default.',
+    {
+      key: z.string().describe('Stable name for this note'),
+      text: z.string().describe('The fact to remember'),
+      namespace: z.string().optional().describe('Agent or topic. Lowercase letters, digits, and hyphens'),
+      tags: z.array(z.string()).max(16).optional(),
+    },
+    write,
+    (args) =>
+      memory.write({
+        key: str(args, 'key'),
+        text: str(args, 'text'),
+        namespace: optStr(args, 'namespace'),
+        tags: Array.isArray(args.tags) ? args.tags.filter((tag): tag is string => typeof tag === 'string') : undefined,
+      }),
+  );
+  tool(
+    'memory_read',
+    'Recall one note by key. GET the object in the memory bucket. A missing note returns found: false.',
+    {
+      key: z.string(),
+      namespace: z.string().optional(),
+    },
+    readOnly,
+    (args) => memory.read({ key: str(args, 'key'), namespace: optStr(args, 'namespace') }),
+  );
+  tool(
+    'memory_search',
+    'List notes in one namespace. query keeps notes whose key, text, or tags contain it, scanning at most 200 objects. Pass nextToken back as startAfter to continue.',
+    {
+      query: z.string().optional(),
+      namespace: z.string().optional(),
+      prefix: z.string().optional(),
+      limit: z.number().int().min(1).max(50).optional(),
+      startAfter: z.string().optional(),
+    },
+    readOnly,
+    (args) =>
+      memory.search({
+        query: optStr(args, 'query'),
+        namespace: optStr(args, 'namespace'),
+        prefix: optStr(args, 'prefix'),
+        limit: optNum(args, 'limit'),
+        startAfter: optStr(args, 'startAfter'),
+      }),
+  );
+  tool(
+    'memory_delete',
+    'Forget one note. DELETE /{memory-bucket}/{namespace}/{key}.',
+    {
+      key: z.string(),
+      namespace: z.string().optional(),
+    },
+    remove,
+    (args) => memory.remove({ key: str(args, 'key'), namespace: optStr(args, 'namespace') }),
+  );
+
   tool('get_health', 'GET /_s3dfs/health. httpStatus 503 means the API is up and the cluster is not ready.', {}, readOnly, () => client.health());
   tool('get_stats', 'GET /_s3dfs/stats. Layout, lost objects, and block stats.', {}, readOnly, () => client.stats());
   tool('get_cluster', 'GET /_s3dfs/cluster. Block and index stats for the cluster.', {}, readOnly, () => client.cluster());
@@ -220,11 +288,18 @@ export function createS3dfsMcpServer(client: S3dfsClient): McpServer {
   jsonResource('modules', 's3dfs://modules', 'GET /_s3dfs/modules', () => client.modules());
   jsonResource('decisions', 's3dfs://decisions', 'GET /_s3dfs/decisions', () => client.decisions());
   jsonResource('buckets', 's3dfs://buckets', 'GET /. Bucket list from the S3 API.', () => client.listBuckets());
+  jsonResource('memory', 's3dfs://memory', 'Notes in the default memory namespace.', () => memory.search({ limit: 20 }));
   server.registerResource(
     'bucket-objects',
     new ResourceTemplate('s3dfs://buckets/{bucket}/objects', { list: undefined }),
     { description: 'GET /{bucket}?max-keys=100. First page of object keys.', mimeType: 'application/json' },
     (uri, variables: Variables) => resourceBody(uri, () => client.listObjects({ bucket: one(variables.bucket), maxKeys: 100 })),
+  );
+  server.registerResource(
+    'memory-namespace',
+    new ResourceTemplate('s3dfs://memory/{namespace}', { list: undefined }),
+    { description: 'Notes in one memory namespace. Each note is an object in the memory bucket.', mimeType: 'application/json' },
+    (uri, variables: Variables) => resourceBody(uri, () => memory.search({ namespace: one(variables.namespace), limit: 20 })),
   );
 
   server.registerPrompt(
@@ -240,6 +315,25 @@ export function createS3dfsMcpServer(client: S3dfsClient): McpServer {
               'Read s3dfs://health, s3dfs://stats, s3dfs://modules, and s3dfs://decisions.',
               'Say whether the cluster can accept writes, which block nodes are down, whether any objects are lost, and which patrol actions already ran.',
               'Do not delete objects or run scale-down.',
+            ].join(' '),
+          },
+        },
+      ],
+    }),
+  );
+  server.registerPrompt(
+    'use-memory',
+    { description: 'Recall durable notes from S3DFS before answering, and write facts that should outlive this conversation.' },
+    async () => ({
+      messages: [
+        {
+          role: 'user',
+          content: {
+            type: 'text',
+            text: [
+              'Call memory_search before relying on anything remembered earlier.',
+              'When you learn a fact that should still be true next session, call memory_write with a stable key.',
+              'Use a namespace per agent or topic. Do not store credentials, signing keys, or whole object bodies.',
             ].join(' '),
           },
         },

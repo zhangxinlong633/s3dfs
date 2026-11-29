@@ -1,4 +1,5 @@
 import { S3dfsApiError } from './errors.ts';
+import { assertBucket, assertNamespace } from './paths.ts';
 
 export type McpTransport = 'stdio' | 'http';
 
@@ -13,6 +14,8 @@ export interface S3dfsConfig {
   mcpPort: number;
   mcpToken?: string;
   maxObjectBytes: number;
+  memoryBucket: string;
+  memoryNamespace: string;
   now?: () => Date;
 }
 
@@ -88,6 +91,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): S3dfsConfig {
   if (!host) {
     throw new S3dfsApiError(500, 'InvalidConfig', 'S3DFS_MCP_HOST is empty');
   }
+  const memoryBucket = (env.S3DFS_MEMORY_BUCKET ?? 'agent-memory').trim();
+  assertBucket(memoryBucket);
+  const memoryNamespace = (env.S3DFS_MEMORY_NAMESPACE ?? 'default').trim();
+  assertNamespace(memoryNamespace);
   return {
     apiUrl: apiUrl(env.S3DFS_API_URL),
     accessKeyId: keys.accessKeyId,
@@ -99,5 +106,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): S3dfsConfig {
     mcpPort: port(env.S3DFS_MCP_PORT),
     mcpToken: env.S3DFS_MCP_TOKEN?.trim() || undefined,
     maxObjectBytes: maxObjectBytes(env.S3DFS_MCP_MAX_OBJECT_BYTES),
+    memoryBucket,
+    memoryNamespace,
   };
 }
