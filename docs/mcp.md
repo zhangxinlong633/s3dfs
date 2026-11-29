@@ -139,7 +139,7 @@ HTTP：
 
 资源是只读的同一批 JSON：`s3dfs://health`、`s3dfs://stats`、`s3dfs://cluster`、`s3dfs://metrics`、`s3dfs://modules`、`s3dfs://decisions`、`s3dfs://buckets`、`s3dfs://memory`。`s3dfs://buckets/{bucket}/objects` 是该桶的第一页，最多 100 个 key。`s3dfs://memory/{namespace}` 是该命名空间的笔记。
 
-提示词 `review-cluster` 让模型读健康、统计、模块和最近一次巡检，不删对象。`use-memory` 让模型先搜索记忆，再把要留给下次的事实写回去。
+提示词 `review-cluster` 让模型读健康、统计、模块和最近一次巡检，不删对象。`use-memory` 让模型先调用 `agent_brief`，需要全文时再 `memory_read`，并把要留给下次的事实写回去。
 
 API 返回的 S3 错误会变成工具的 `isError` 结果，里面有 HTTP 状态、`Code` 和 `Message`。
 
