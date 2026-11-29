@@ -141,9 +141,18 @@ function empty(status: number, headers: Record<string, string> = {}): S3Response
   return { status, headers, body: Buffer.alloc(0) };
 }
 
+function decodePathSegment(part: string): string {
+  try {
+    return decodeURIComponent(part);
+  } catch {
+    return part;
+  }
+}
+
+/** Path-style keys are percent-decoded after the signature check. SigV4 still uses the encoded path. */
 function parsePath(urlPath: string): { bucket?: string; key?: string } {
   const trailingSlash = urlPath.endsWith('/') && urlPath !== '/';
-  const parts = urlPath.split('/').filter(Boolean);
+  const parts = urlPath.split('/').filter(Boolean).map(decodePathSegment);
   if (parts.length === 0 || parts[0] === '_s3dfs') {
     return {};
   }

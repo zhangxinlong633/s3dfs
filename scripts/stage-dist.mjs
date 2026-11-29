@@ -27,6 +27,7 @@ const deps = {
   ...runtimeDeps(path.join(root, 'apps/api/package.json')),
   ...runtimeDeps(path.join(root, 'apps/web/package.json')),
   ...runtimeDeps(path.join(root, 'apps/patrol/package.json')),
+  ...runtimeDeps(path.join(root, 'apps/mcp/package.json')),
 };
 delete deps['@s3dfs/control'];
 delete deps['@s3dfs/engine'];
@@ -54,6 +55,7 @@ cpSync(path.join(root, 'apps/web/next.config.mjs'), path.join(dist, 'web/next.co
 
 for (const [name, entry] of [
   ['patrol', 'apps/patrol/src/patrol.ts'],
+  ['mcp', 'apps/mcp/src/main.ts'],
 ]) {
   const built = spawnSync('bun', ['build', path.join(root, entry), '--outdir', path.join(dist, name), '--target', 'bun', '--packages', 'external'], {
     cwd: root,
@@ -114,6 +116,7 @@ writeFileSync(
       scripts: {
         'start:api': 'bun api/main.js',
         'start:patrol': 'bun patrol/main.js',
+        'start:mcp': 'bun mcp/main.js',
         'start:web': 'cd web && ../node_modules/.bin/next start --port 9001 --hostname 0.0.0.0',
       },
       dependencies: deps,

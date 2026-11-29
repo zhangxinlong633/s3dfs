@@ -41,6 +41,7 @@ Design documents are in Chinese.
 | --- | --- | --- |
 | [Architecture](docs/architecture.md) | Someone tracing process boundaries | What the console, API, index, block nodes, and engine each own |
 | [Capabilities](docs/capabilities.md) | Someone integrating or configuring | S3 operations and environment variables |
+| [MCP](docs/mcp.md) | Someone connecting an agent client | How the MCP server calls the existing API, and how to start it |
 | [Deploy](docs/deploy.md) | Someone planning machines or on call | Roles, replicas, the public entry, and systemd, Docker, and Kubernetes examples |
 | [Launch criteria](docs/diff/production.md) | Someone deciding whether a cluster may hold the only copy | Acceptance tests and the on-cluster drill |
 | [Scale](docs/scale.md) | Someone sizing capacity | How 100 EB of business data becomes block and index machines, plus a 50 PB disk case |
@@ -72,6 +73,7 @@ Install and compile with pnpm 9+ and Node.js 26+. Node processes run on Bun 1.4+
 apps/api         Nest.js 12 S3 API, local packed-block engine, optional embedded index, default :9000
 apps/web         Next.js 16 console, default :9001
 apps/patrol      patrol process, Deep Agents in TypeScript
+apps/mcp         MCP server. It calls the running S3 API and does not open a disk
 packages/engine  C engine and N-API binding
 packages/control index client, placement, health checks
 docs/            product and design documents
@@ -93,6 +95,7 @@ pnpm dev:index
 pnpm dev:api
 pnpm dev:web
 S3DFS_PATROL_TOKEN=local-token S3DFS_PATROL_INTERVAL_MS=0 pnpm patrol
+S3DFS_API_URL=http://127.0.0.1:9000 pnpm mcp
 ```
 
 `pnpm dev:api` sets one replica and turns strict layout off, for a single machine. The patrol process and the API share `S3DFS_PATROL_TOKEN`. Production layout is in [Deploy](docs/deploy.md). The first boot-to-conclusion run is in [First patrol](docs/milestones/2026-11-20-first-patrol.md).
@@ -149,6 +152,10 @@ aws --endpoint-url http://127.0.0.1:9000 s3 cp s3://logs/a.log ./a.log
 | C gateway | The same path style and keys work. It is not the default entry: its multipart state is in memory and is lost on restart |
 
 `aws s3api` and `aws s3` share this API, including create-bucket, upload, download, Range, copy, delete, and delete of an empty bucket.
+
+## MCP
+
+`pnpm mcp` starts a Model Context Protocol server in the foreground. It signs requests to the API already listening on `:9000`. stdio is the default. `S3DFS_MCP_TRANSPORT=http` listens on `127.0.0.1:9011/mcp`. Object tools are the S3 API. Cluster tools are `/_s3dfs/`. Setup, the tool list, and what this version leaves out are in [MCP](docs/mcp.md).
 
 ## Single-host reference
 
