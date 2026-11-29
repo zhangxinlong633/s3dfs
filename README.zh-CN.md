@@ -43,6 +43,7 @@ Agent 走同一套集群。`pnpm mcp` 给已经在 `:9000` 上的 API 签名。`
 | [架构](docs/architecture.md) | 需要看进程边界的人 | 控制台、API、索引、block、引擎各管什么 |
 | [能力](docs/capabilities.md) | 对接接口和配置的人 | 已提供的 S3 能力与环境变量 |
 | [给 Agent](docs/agent.md) | 要读写这套集群的 agent | 先调哪个工具、笔记放在哪、换机器以后还在不在 |
+| [跨机器的任务](docs/agent-task.md) | 要把一件任务交到下一台机器的 agent | 任务记在哪，下一台机器怎样接着做 |
 | [MCP](docs/mcp.md) | 把 agent 客户端接到集群的人 | MCP 进程如何调用现有 API，以及怎么启动 |
 | [部署](docs/deploy.md) | 规划机器和值班的人 | 角色、副本、入口，以及 systemd、Docker、Kubernetes 的例子 |
 | [上线标准](docs/diff/production.md) | 决定能否承接业务数据的人 | 验收项和目标集群演练 |
@@ -165,7 +166,7 @@ bun scripts/test-split.mjs
 
 ## 给 Agent
 
-调用工具前先读 [给 Agent](docs/agent.md)。
+调用工具前先读 [给 Agent](docs/agent.md)。一件任务要在下一台机器接着做，读 [跨机器的任务](docs/agent-task.md)。
 
 MCP 进程是 `apps/mcp`。它调用正在服务这套集群的 S3 API。`put_object` 和 `memory_write` 落到索引和 block 副本上，不留在 MCP 进程里。
 

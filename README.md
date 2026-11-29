@@ -45,6 +45,7 @@ Design documents are in Chinese.
 | [Architecture](docs/architecture.md) | Someone tracing process boundaries | What the console, API, index, block nodes, and engine each own |
 | [Capabilities](docs/capabilities.md) | Someone integrating or configuring | S3 operations and environment variables |
 | [For agents](docs/agent.md) | An agent that will read or write this cluster | Which tools to call, where notes live, and what is still there on another machine |
+| [Cross-machine tasks](docs/agent-task.md) | An agent handing a task to the next machine | Where the task record lives, and how the next machine continues it |
 | [MCP](docs/mcp.md) | Someone connecting an agent client | How the MCP server calls the existing API, and how to start it |
 | [Deploy](docs/deploy.md) | Someone planning machines or on call | Roles, replicas, the public entry, and systemd, Docker, and Kubernetes examples |
 | [Launch criteria](docs/diff/production.md) | Someone deciding whether a cluster may hold the only copy | Acceptance tests and the on-cluster drill |
@@ -159,7 +160,7 @@ aws --endpoint-url http://127.0.0.1:9000 s3 cp s3://logs/a.log ./a.log
 
 ## For agents
 
-Read [For agents](docs/agent.md) before calling tools.
+Read [For agents](docs/agent.md) before calling tools. A task that continues on another machine is [Cross-machine tasks](docs/agent-task.md).
 
 The MCP server is `apps/mcp`. It calls the S3 API that already serves this cluster. A put and a `memory_write` land on the index and the block copies. They are not kept inside the MCP process.
 
