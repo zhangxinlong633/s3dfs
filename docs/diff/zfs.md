@@ -2,7 +2,6 @@
 
 | | |
 | --- | --- |
-| 日期 | 2026-11-21 |
 | 读者 | 要从 OpenZFS 里拿校验、巡检和快照，同时继续用跨机器的 3 副本的人 |
 | s3dfs | 以当时仓库的 [架构](../architecture.md)、[能力](../capabilities.md) 为准 |
 | ZFS | 以 OpenZFS 的池、数据集、RAID-Z、scrub、send/recv 为准。Sun 的 ZFS 和现在的 OpenZFS 是这一系 |

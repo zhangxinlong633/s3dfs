@@ -124,7 +124,7 @@
 | `S3DFS_API_MAX_INFLIGHT` | `128` | API 在途请求上限 |
 | `S3DFS_API_NODES` | `1` | 当前 API 进程数，供缩容时保留最后一台 |
 
-脚本退出码非 0 只记日志，不记入冷却时间。block 仍有数据位置、故障域不足、索引少于 3 台或达不到法定人数、API 仍有在途请求时，不执行缩容脚本。设计说明见 [自动扩缩容](superpowers/specs/2026-11-20-autoscaling-design.md)。
+脚本退出码非 0 只记日志，不记入冷却时间。block 仍有数据位置、故障域不足、索引少于 3 台或达不到法定人数、API 仍有在途请求时，不执行缩容脚本。设计说明见 [自动扩缩容](superpowers/specs/autoscaling-design.md)。
 
 ## 8. 省心告警
 
@@ -136,7 +136,7 @@
 | `S3DFS_SUPPORT_CONTACT` | 写进每条消息的找人方式 |
 | `S3DFS_PUBLIC_API_URL` | 详情链接的前缀。未设置时用 `S3DFS_ADVERTISE_ADDR` |
 
-能对应到桶时，同一份说明再发到该桶的 webhook。`GET /_s3dfs/incidents/<id>` 返回给 AI 的 JSON。设计说明见 [上线之后省心](superpowers/specs/2026-11-20-care-design.md)。
+能对应到桶时，同一份说明再发到该桶的 webhook。`GET /_s3dfs/incidents/<id>` 返回给 AI 的 JSON。设计说明见 [上线之后省心](superpowers/specs/care-design.md)。
 
 ## 9. 模块巡检
 
@@ -150,9 +150,9 @@
 
 规则简报固定四段：现状、相比上次、已执行、值班下一步。第二次及以后的巡检会标出数字变化。block 不在线、未恢复的故障事件、以及请求达到 20 次且 5xx 不少于 5% 时，下一步会写出要看的节点、事件和日志。模型结论附在简报后面，不覆盖这四段。单机且严格布局关闭时，故障域为 0 会写明不记为故障。
 
-每一轮还会在本机写一份自包含的 HTML，文件名带本机时间，例如 `reports/patrol-2026-11-21T093512.html`。同一秒再跑会写成 `patrol-2026-11-21T093512-2.html`，不覆盖旧文件。页面含四段简报、数字变化、已执行动作、模块读数和模型结论。模型失败时页面保留规则简报并写上错误。动态文字会转义。目录由 `S3DFS_PATROL_REPORT_DIR` 指定，默认是进程当前目录下的 `reports/`。写不进去时标准输出带 `reportError`，进程以退出码 1 结束。
+每一轮还会在本机写一份自包含的 HTML，文件名带本机时间，例如 `reports/patrol-<本地时间>.html`。同一秒再跑会在文件名后加序号，不覆盖旧文件。页面含四段简报、数字变化、已执行动作、模块读数和模型结论。模型失败时页面保留规则简报并写上错误。动态文字会转义。目录由 `S3DFS_PATROL_REPORT_DIR` 指定，默认是进程当前目录下的 `reports/`。写不进去时标准输出带 `reportError`，进程以退出码 1 结束。
 
-`GET /_s3dfs/decisions` 返回最近一次发现和决定。默认由本机 LM Studio 的 Gemma 4 26B（`google/gemma-4-26b-a4b`，`http://127.0.0.1:1234/v1`）逐个模块写中文结论。2026-11-20 的第一次完整运行记在 [从自启到巡检结论](milestones/2026-11-20-first-patrol.md)。变量见 [模块巡检助手](superpowers/specs/2026-11-20-patrol-design.md)。
+`GET /_s3dfs/decisions` 返回最近一次发现和决定。默认由本机 LM Studio 的 Gemma 4 26B（`google/gemma-4-26b-a4b`，`http://127.0.0.1:1234/v1`）逐个模块写中文结论。变量见 [模块巡检助手](superpowers/specs/patrol-design.md)。
 
 | 变量 | 默认 | 含义 |
 | --- | --- | --- |

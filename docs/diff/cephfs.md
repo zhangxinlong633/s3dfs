@@ -2,7 +2,6 @@
 
 | | |
 | --- | --- |
-| 日期 | 2026-11-21 |
 | 读者 | 要 POSIX 共享目录，同时又在看 s3dfs 这种对象存储的人 |
 | s3dfs | 以当时仓库的 [架构](../architecture.md)、[能力](../capabilities.md) 为准 |
 | CephFS | 以 Ceph 文档里的 MDS、RADOS 和 CephFS 客户端为准。同一套 RADOS 上的 S3 网关是 RGW，见 [mainstream.md](mainstream.md)，不在本文 |

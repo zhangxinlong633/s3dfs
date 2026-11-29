@@ -2,11 +2,10 @@
 
 | | |
 | --- | --- |
-| 日期 | 2026-11-21 |
 | 读者 | 要看纠删对象存储和 3 副本打包块各写了多少代码、各怎么放数据的人 |
 | s3dfs | 以当时仓库的 [架构](../architecture.md)、[能力](../capabilities.md) 为准 |
-| MinIO | 以本机源码 `对照的 MinIO 源码` 为准。行数不含 `vendor` |
-| RustFS | 代码量一节同时对照本机 `对照的 RustFS 源码`。功能面见 [rustfs.md](rustfs.md) |
+| MinIO | 以对照的 MinIO 源码为准。行数不含 `vendor` |
+| RustFS | 代码量一节同时对照 RustFS 源码。功能面见 [rustfs.md](rustfs.md) |
 | 怎么读 | 原理、标准对照和代码量说明两边怎么放数据、为什么行数差这么多。后文「哪些能放进 s3dfs」写当前已经放进来的机制，以及明确不拿的部分。待办见 [todo.md](../todo.md) |
 
 MinIO 是一个 Go 进程上的 S3，对象按纠删集切到多块盘，元数据是每对象一份 `xl.meta`。s3dfs 把索引和正文分开，默认 3 份整对象打进 `.blk`。同一套纠删盘格式，MinIO 写在几千行的文件里；RustFS 用 Rust 重写了这条路径，单文件可以到四万行。

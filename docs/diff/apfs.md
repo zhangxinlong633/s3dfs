@@ -2,7 +2,6 @@
 
 | | |
 | --- | --- |
-| 日期 | 2026-11-21 |
 | 读者 | 要从 Apple 文件系统里拿克隆、共享空间和元数据校验的人 |
 | s3dfs | 以当时仓库的 [架构](../architecture.md)、[能力](../capabilities.md) 为准 |
 | APFS | 以 Apple 的文件系统参考和安全指南为准。2016 年 Adam H. Leventhal 对校验和的说明与之一致 |

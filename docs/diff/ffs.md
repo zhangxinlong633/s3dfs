@@ -2,7 +2,6 @@
 
 | | |
 | --- | --- |
-| 日期 | 2026-11-21 |
 | 读者 | 要从 BSD 的 FFS、软更新和 GEOM 里挑崩溃恢复和分层的人 |
 | s3dfs | 以当时仓库的 [架构](../architecture.md)、[能力](../capabilities.md) 为准 |
 | FFS | 以 BSD 的 FFS/UFS 为准。软更新是 McKusick 和 Ganger 的元数据依赖。GEOM 是 FreeBSD 放在文件系统下面的盘变换，本身不是文件系统 |

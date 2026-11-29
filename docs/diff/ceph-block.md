@@ -2,7 +2,6 @@
 
 | | |
 | --- | --- |
-| 日期 | 2026-11-21 |
 | 读者 | 要把虚拟机或容器的磁盘做成多副本，同时又在看对象存储的人 |
 | s3dfs | 以当时仓库的 [架构](../architecture.md)、[能力](../capabilities.md) 为准 |
 | Ceph Block | 以 Ceph 文档里的 RBD、librbd 和 RADOS 池为准。CephFS 见 [cephfs.md](cephfs.md)。RGW 见 [mainstream.md](mainstream.md) |

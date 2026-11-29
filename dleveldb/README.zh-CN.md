@@ -22,7 +22,7 @@
 | --- | --- |
 | [架构](docs/architecture.md) | 进程边界、读写路径、一台机器宕掉之后的读写条件 |
 | [设计](docs/design.md) | 放置、磁盘格式、HTTP RPC |
-| [基准](docs/benchmarks.md) | 2026-11-16 本机测量 |
+| [基准](docs/benchmarks.md) | 本机测量，不是多机容量 |
 
 ## 仓库结构
 
@@ -182,7 +182,7 @@ HTTP RPC 的规范前缀是 `/_dleveldb/`，例如 `GET /_dleveldb/cluster`、`P
 
 ## 性能
 
-下面的数字是 2026-11-16（Asia/Shanghai）在一台 MacBook Pro（Apple M5 Pro，15 核，48 GB，Apple SSD AP1024Z）上用 Bun 1.4.2 测到的。都是单机结果，不是多机网络环境；3 节点那一组是同一台机器上的三个进程。可以用 `pnpm --filter dleveldb bench` 复现。方法和同一张表见 [docs/benchmarks.md](docs/benchmarks.md)。
+下面的数字是在一台 MacBook Pro（Apple M5 Pro，15 核，48 GB，Apple SSD AP1024Z）上用 Bun 1.4.2 测到的。都是单机结果，不是多机网络环境；3 节点那一组是同一台机器上的三个进程。可以用 `pnpm --filter dleveldb bench` 复现。方法和同一张表见 [docs/benchmarks.md](docs/benchmarks.md)。
 
 进程内库调用，一台机器，有效副本 N=1：
 

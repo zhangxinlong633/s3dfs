@@ -2,7 +2,6 @@
 
 | | |
 | --- | --- |
-| 日期 | 2026-11-21 |
 | 读者 | 要在 Kubernetes 里给 Pod 一块多副本的盘，同时又在看对象存储的人 |
 | s3dfs | 以当时仓库的 [架构](../architecture.md)、[能力](../capabilities.md) 为准 |
 | Longhorn | 以 Longhorn 文档里的卷、副本、引擎和备份为准。它是 Rancher 的容器块存储 |

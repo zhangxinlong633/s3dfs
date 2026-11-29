@@ -2,7 +2,6 @@
 
 | | |
 | --- | --- |
-| 日期 | 2026-11-21 |
 | 读者 | 要从 NTFS 的日志和主文件表里挑重启与审计的形状的人 |
 | s3dfs | 以当时仓库的 [架构](../architecture.md)、[能力](../capabilities.md) 为准 |
 | NTFS | 以 Windows 的 NTFS 为准：`$LogFile`、MFT、USN 变更日志 |

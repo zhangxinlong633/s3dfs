@@ -2,7 +2,6 @@
 
 | | |
 | --- | --- |
-| 日期 | 2026-11-21 |
 | 读者 | 要从 DragonFly 的 HAMMER2 里看卷一级复制和快照的人 |
 | s3dfs | 以当时仓库的 [架构](../architecture.md)、[能力](../capabilities.md) 为准 |
 | HAMMER2 | 以 DragonFly BSD 的 HAMMER2 为准。它是 Matthew Dillon 做的本地文件系统，带卷上的主从复制 |

@@ -1,6 +1,6 @@
 # 技术栈与代码体量
 
-本文说明 s3dfs 为什么采用 TypeScript + C，以及为什么不必做成 RustFS 或 MinIO 那样的体量。行数按换行统计，统计日期为 2026-11-21（Asia/Shanghai）。跳过 `.git`、`target`、`node_modules`；开头 4 KiB 含空字节的文件视为二进制，不计入。s3dfs 与 dleveldb 另外跳过了 `dist`、`data`、`release`、`reports`、`coverage`。这不是性能对比，也不应用本文的行数去外推吞吐。
+本文说明 s3dfs 为什么采用 TypeScript + C，以及为什么不必做成 RustFS 或 MinIO 那样的体量。行数按换行统计。跳过 `.git`、`target`、`node_modules`；开头 4 KiB 含空字节的文件视为二进制，不计入。s3dfs 与 dleveldb 另外跳过了 `dist`、`data`、`release`、`reports`、`coverage`。这不是性能对比，也不应用本文的行数去外推吞吐。
 
 ## 结论
 
@@ -10,7 +10,7 @@ TypeScript 负责协议、控制和拼装，热路径和打包块用 C。现成�
 
 ## 同一套统计下的体量
 
-数字来自本机工作树 `对照的 RustFS 源码`、`对照的 MinIO 源码`、`本仓库` 和旁边的 `旁边的 dleveldb 仓库`。MinIO 这份没有 `.git`，时间戳在 2026 年 2 月 13 日，与当时已停止维护的社区仓库是同一套，行数比 GitHub master（`7aac2a2`）略少。s3dfs 含当时工作区里的本地文件（例如 C 网关），不代表都已提交。
+数字来自对照的 RustFS 源码、对照的 MinIO 源码、本仓库和旁边的 dleveldb 仓库。MinIO 这份没有 `.git`，与已停止维护的社区仓库是同一套，行数比 GitHub master（`7aac2a2`）略少。s3dfs 含当时工作区里的本地文件（例如 C 网关），不代表都已提交。
 
 | 仓库 | 语言源码 | 说明 |
 | --- | --- | --- |

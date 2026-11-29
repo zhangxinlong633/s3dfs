@@ -193,7 +193,7 @@ function buildIncident(problem: Problem, input: CareInput, severity: CareInciden
     tried: input.tried,
     doNot: doNotOf(problem.reason),
     next: nextOf(problem.reason),
-    docs: ['docs/design-recovery.md', 'docs/diff/production.md', 'docs/superpowers/specs/2026-11-20-care-design.md'],
+    docs: ['docs/design-recovery.md', 'docs/diff/production.md', 'docs/superpowers/specs/care-design.md'],
     contact: input.contact,
     url: `${input.publicBase.replace(/\/$/, '')}/_s3dfs/incidents/${encodeURIComponent(id)}`,
     reason: problem.reason,

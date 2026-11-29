@@ -51,9 +51,9 @@ Design documents are in Chinese.
 | [Scale](docs/scale.md) | Someone sizing capacity | How 100 EB of business data becomes block and index machines, plus a 50 PB disk case |
 | [Recovery](docs/design-recovery.md) | Someone judging failure impact | Which requests continue |
 | [recId page](docs/design-recid-page.md) | Someone looking up where an offset lives | How an 80 KiB page holds 20480 slots, and how many extra disk reads a get adds |
-| [Benchmarks](docs/benchmarks.md) | Someone citing numbers | One file per date under `docs/benchmarks/` |
+| [Benchmarks](docs/benchmarks.md) | Someone citing numbers | Local numbers describe shape, not capacity |
 | [Todo](docs/todo.md) | Someone scheduling work | Items that are still open |
-| [First patrol](docs/milestones/2026-11-20-first-patrol.md) | Someone looking for the first end-to-end run | 2026-11-20, from process start to the local model's conclusion |
+| [Patrol](docs/superpowers/specs/patrol-design.md) | Someone checking what patrol may do | What the rules do, and what the model does not |
 
 ## One write
 
@@ -102,7 +102,7 @@ S3DFS_PATROL_TOKEN=local-token S3DFS_PATROL_INTERVAL_MS=0 pnpm patrol
 S3DFS_API_URL=http://127.0.0.1:9000 pnpm mcp
 ```
 
-`pnpm dev:api` sets one replica and turns strict layout off, for a single machine. The patrol process and the API share `S3DFS_PATROL_TOKEN`. Production layout is in [Deploy](docs/deploy.md). The first boot-to-conclusion run is in [First patrol](docs/milestones/2026-11-20-first-patrol.md).
+`pnpm dev:api` sets one replica and turns strict layout off, for a single machine. The patrol process and the API share `S3DFS_PATROL_TOKEN`. Production layout is in [Deploy](docs/deploy.md). Patrol limits are in [Patrol](docs/superpowers/specs/patrol-design.md).
 
 What you install on a machine is the GitHub Release file `s3dfs-<version>-<os>-<arch>.tar.gz`. The archive contains `使用说明.md`. `pnpm dev` still starts each package from its own directory.
 

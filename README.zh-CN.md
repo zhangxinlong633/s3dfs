@@ -50,9 +50,9 @@ Agent 走同一套集群。`pnpm mcp` 给已经在 `:9000` 上的 API 签名。`
 | [故障与恢复](docs/design-recovery.md) | 评估故障影响的人 | 哪些请求还能继续 |
 | [索引与 block](docs/design-replication.md) | 区分两套副本的人 | 放置、健康检查、法定人数 |
 | [recId 页](docs/design-recid-page.md) | 要看偏移放在哪的人 | 80 KiB 的一页怎么记下 20480 个槽，读对象时多读几次盘 |
-| [基准](docs/benchmarks.md) | 引用数字的人 | 按日期分篇，放在 `docs/benchmarks/` |
+| [基准](docs/benchmarks.md) | 引用数字的人 | 本机数字只说明形状，不是容量 |
 | [待办](docs/todo.md) | 排期的人 | 尚未关闭的事项 |
-| [第一次巡检](docs/milestones/2026-11-20-first-patrol.md) | 想看系统第一次自己跑通的人 | 2026-11-20 从自启到本机模型结论 |
+| [模块巡检](docs/superpowers/specs/patrol-design.md) | 要看巡检边界的人 | 规则做什么，模型不做什么 |
 
 ## 一次写入
 
@@ -101,7 +101,7 @@ S3DFS_PATROL_TOKEN=本机凭证 S3DFS_PATROL_INTERVAL_MS=0 pnpm patrol
 S3DFS_API_URL=http://127.0.0.1:9000 pnpm mcp
 ```
 
-`pnpm dev:api` 把副本设为 1 并关闭严格布局，供单机开发。巡检进程和 API 使用同一个 `S3DFS_PATROL_TOKEN`。生产部署见 [部署](docs/deploy.md)。第一次从自启到模型结论的记录见 [里程碑](docs/milestones/2026-11-20-first-patrol.md)。
+`pnpm dev:api` 把副本设为 1 并关闭严格布局，供单机开发。巡检进程和 API 使用同一个 `S3DFS_PATROL_TOKEN`。生产部署见 [部署](docs/deploy.md)。巡检边界见 [模块巡检](docs/superpowers/specs/patrol-design.md)。
 
 发给机器的是 GitHub Release 上的 `s3dfs-<版本>-<系统>-<架构>.tar.gz`。压缩包里有 `使用说明.md`。开发时的 `pnpm dev` 仍从各包目录启动。
 
@@ -191,7 +191,7 @@ pnpm mcp
 
 ## 本机参考
 
-测量日期 2026-11-17，一台 MacBook Pro（Apple M5 Pro，48 GB），localhost。这是选型时的形状，不是容量承诺。完整表格、延迟和压缩比见 [基准](docs/benchmarks.md)。
+一台 MacBook Pro（Apple M5 Pro，48 GB）上的 localhost。这是选型时的形状，不是容量承诺。说明见 [基准](docs/benchmarks.md)。
 
 | 规划场景 | 写入 | 读取 |
 | --- | ---: | ---: |

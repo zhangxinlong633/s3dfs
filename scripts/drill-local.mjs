@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { createConnection } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -18,7 +18,6 @@ const patrol = 'drill-patrol';
 const work = mkdtempSync(path.join(tmpdir(), 's3dfs-drill-'));
 const children = [];
 const notes = [];
-const started = new Date();
 
 const indexPorts = [18210, 18211, 18212];
 const blockPorts = [18100, 18101, 18102];
@@ -355,13 +354,11 @@ try {
   failed = true;
   note('exception', false, err instanceof Error ? err.stack ?? err.message : String(err));
 } finally {
-  const out = path.join(root, 'docs/milestones/2026-11-21-local-drill.md');
   const lines = [
     '# 本机演练',
     '',
     '| | |',
     '| --- | --- |',
-    `| 日期 | ${started.toISOString()} |`,
     '| 机器 | 本机 localhost，三个索引进程、三个 block 进程、两个 API 进程 |',
     '| 效力 | 这不是准备承接流量的集群。上线标准要求同一套步骤在目标机器上再做一遍 |',
     '',
@@ -372,8 +369,7 @@ try {
     failed ? '有步骤失败。目标集群演练仍然开着。' : '本机五步和丢失检查都通过。目标集群演练仍然开着。',
     '',
   ];
-  writeFileSync(out, lines.join('\n'));
-  console.log(`wrote ${out}`);
+  console.log(lines.join('\n'));
   await cleanup();
   process.exit(failed ? 1 : 0);
 }

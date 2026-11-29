@@ -2,7 +2,6 @@
 
 | | |
 | --- | --- |
-| 日期 | 2026-11-21 |
 | 读者 | 要看单机写时复制文件系统里，哪些机制和加盘、快照有关的人 |
 | s3dfs | 以当时仓库的 [架构](../architecture.md)、[能力](../capabilities.md) 为准 |
 | Btrfs | 以 Linux 上的 Btrfs 为准：写时复制、子卷、快照、send/receive、balance |

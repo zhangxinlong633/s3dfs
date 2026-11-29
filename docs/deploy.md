@@ -72,7 +72,7 @@ C 网关使用同一对密钥和同一套法定人数、故障域规则。它认
 
 巡检 AI 随仓库提供，是单独的 TypeScript 进程，用 `pnpm patrol` 启动，不放在写入路径上。规则负责维护动作，模型负责把模块状态写成中文结论。API 和巡检进程配置同一个 `S3DFS_PATROL_TOKEN`。未配置时，模块快照和决定接口返回 401。
 
-进程默认每天跑一次。`S3DFS_PATROL_INTERVAL_MS=0` 只跑一轮。模型默认是本机 LM Studio 的 Gemma 4 26B。`S3DFS_PATROL_MODEL=off` 时只留下规则结论。每轮在 `S3DFS_PATROL_REPORT_DIR`（默认 `reports/`）写一份 HTML，标准输出里的 `reportPath` 是绝对路径。变量、动作边界和 2026-11-20 的第一次运行见 [能力](capabilities.md#9-模块巡检) 与 [从自启到巡检结论](milestones/2026-11-20-first-patrol.md)。
+进程默认每天跑一次。`S3DFS_PATROL_INTERVAL_MS=0` 只跑一轮。模型默认是本机 LM Studio 的 Gemma 4 26B。`S3DFS_PATROL_MODEL=off` 时只留下规则结论。每轮在 `S3DFS_PATROL_REPORT_DIR`（默认 `reports/`）写一份 HTML，标准输出里的 `reportPath` 是绝对路径。变量和动作边界见 [能力](capabilities.md#9-模块巡检) 与 [模块巡检](superpowers/specs/patrol-design.md)。
 
 ## 7. 仓库里现在有的启动方式
 
@@ -83,7 +83,7 @@ C 网关使用同一对密钥和同一套法定人数、故障域规则。它认
 | 开发 | README 的 `pnpm dev:index`、`dev:api`、`dev:web` 和 `pnpm patrol`。单机。`pnpm dev:api` 把副本设为 1 并关闭严格布局 |
 | 发版目录 | `bun scripts/release.mjs 0.1.1` 先跑测试，通过后才编译进 `dist/`，再打成 `release/s3dfs-0.1.1-<系统>-<架构>.tar.gz`。`--tag` 把这个压缩包挂到同名 GitHub Release。测试失败不打包、不打标签 |
 | 变量例子 | 仓库根 `.env.example`。按环境摆机器用 `deploy/envs/prod.env` 和 `deploy/envs/local.env` |
-| 本机演练 | `scripts/drill-local.mjs`，笔记在 [2026-11-21 本机演练](milestones/2026-11-21-local-drill.md) |
+| 本机演练 | `scripts/drill-local.mjs`。结果打在标准输出，不写入仓库 |
 | 安装脚本 | `bun scripts/deploy.mjs render --env deploy/envs/prod.env --out deploy/out/prod` 按副本数、索引台数和 zone 写出 systemd、Docker Compose 和 Kubernetes 清单。每台存储机的 API 同时打开本机磁盘 |
 
 `S3DFS_SCALE_UP_CMD` 和 `S3DFS_SCALE_DOWN_CMD` 不配时，加机器和减机器不执行。告警还没有送到外部值班，索引、block、API 的升级和回退顺序也还没有写成步骤。这两项的关闭条件在 [待办](todo.md)。证书仍在入口的反向代理上终止，清单里没有写证书。
