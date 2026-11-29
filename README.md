@@ -12,6 +12,8 @@ Objects are packed into ~1 GiB `.blk` files, batched in memory, then written wit
 
 S3DFS ships with a patrol AI, `apps/patrol`. It is not on the write path. Once a day it reads the index, block nodes, layout, repair, API, scaling, and alerts. Rules repair short replicas, compact a hole-heavy node, flush a dirty buffer, and scale up when load stays high and a script is configured. The model turns those numbers and the actions already taken into a conclusion for the operator. It does not read object bytes, and it does not delete data, restart processes, or scale down. The default model is Gemma 4 26B in local LM Studio. `S3DFS_PATROL_MODEL=off` keeps the rule patrol. The conclusion is `GET /_s3dfs/decisions`, and the same round is written as HTML under `reports/`.
 
+An agent uses the same cluster through [MCP](docs/mcp.md). `pnpm mcp` signs calls to the API on `:9000`. Objects the agent puts, and notes it writes with `memory_write`, stay in the cluster. Another machine continues that work when its MCP process uses the same API URL, the same keys, the same memory bucket, and the same namespace. Start a turn with `agent_brief`. The contract for agents is [For agents](docs/agent.md).
+
 ## Features
 
 Behavior and environment variables are in [Capabilities](docs/capabilities.md).
@@ -30,6 +32,7 @@ Behavior and environment variables are in [Capabilities](docs/capabilities.md).
 | Space and scale | Compaction reclaims space after deletes. With operator scripts, index, block, and API scale on capacity and latency |
 | Console and mount | The console shows stats, buckets, and nodes. `s3dfs-fuse` mounts one bucket as a directory |
 | Built-in patrol AI | Rules run repair, compact, flush, and a configured scale-up. The brief covers the current state, the change since last time, actions taken, and what to check next, and is written as HTML. The model writes from that brief |
+| Agent MCP and memory | An MCP client lists, reads, and writes objects on the live API. Notes live in the `agent-memory` bucket and are found from one `_catalog` object per namespace. The same API URL and keys continue the work from another machine |
 
 Not provided yet: capacity numbers from the target cluster, erasure coding, site replication, Object Lock, quotas, audit logs, multi-user IAM, and KMS. A raw Put larger than 1 MiB is forwarded in chunks; `aws-chunked` bodies are still buffered. See [Todo](docs/todo.md).
 
@@ -41,6 +44,7 @@ Design documents are in Chinese.
 | --- | --- | --- |
 | [Architecture](docs/architecture.md) | Someone tracing process boundaries | What the console, API, index, block nodes, and engine each own |
 | [Capabilities](docs/capabilities.md) | Someone integrating or configuring | S3 operations and environment variables |
+| [For agents](docs/agent.md) | An agent that will read or write this cluster | Which tools to call, where notes live, and what is still there on another machine |
 | [MCP](docs/mcp.md) | Someone connecting an agent client | How the MCP server calls the existing API, and how to start it |
 | [Deploy](docs/deploy.md) | Someone planning machines or on call | Roles, replicas, the public entry, and systemd, Docker, and Kubernetes examples |
 | [Launch criteria](docs/diff/production.md) | Someone deciding whether a cluster may hold the only copy | Acceptance tests and the on-cluster drill |
@@ -153,9 +157,31 @@ aws --endpoint-url http://127.0.0.1:9000 s3 cp s3://logs/a.log ./a.log
 
 `aws s3api` and `aws s3` share this API, including create-bucket, upload, download, Range, copy, delete, and delete of an empty bucket.
 
-## MCP
+## For agents
 
-`pnpm mcp` starts a Model Context Protocol server in the foreground. It signs requests to the API already listening on `:9000`. stdio is the default. `S3DFS_MCP_TRANSPORT=http` listens on `127.0.0.1:9011/mcp`. Object tools are the S3 API. Cluster tools are `/_s3dfs/`. `memory_write` and `memory_search` keep agent notes as objects in the `agent-memory` bucket. Setup, the tool list, and what this version leaves out are in [MCP](docs/mcp.md).
+Read [For agents](docs/agent.md) before calling tools.
+
+The MCP server is `apps/mcp`. It calls the S3 API that already serves this cluster. A put and a `memory_write` land on the index and the block copies. They are not kept inside the MCP process.
+
+| Call first | What it reads |
+| --- | --- |
+| `agent_brief` | Newest notes in the namespace, plus `GET /_s3dfs/health` |
+| `memory_search` | The namespace `_catalog`: key, tags, preview, and full text when the note is at most 512 characters |
+| `memory_read` | One full note. `found` is false when the key is absent |
+| `memory_write` | Saves a fact under `{namespace}/{key}` in `agent-memory` |
+| `get_object` / `put_object` | One object in a bucket the caller names. The default MCP body limit is 1 MiB |
+
+Continue on another machine by pointing MCP at the same `S3DFS_API_URL` with the same `S3DFS_ACCESS_KEY`, `S3DFS_SECRET_KEY`, memory bucket, and namespace. A separate cluster does not receive these objects. Text that was never passed to `memory_write` is not stored.
+
+```bash
+export S3DFS_API_URL=http://127.0.0.1:9000
+export S3DFS_ACCESS_KEY=your-access-key
+export S3DFS_SECRET_KEY=your-secret-key
+export S3DFS_PATROL_TOKEN=local-token
+pnpm mcp
+```
+
+stdio is the default. `S3DFS_MCP_TRANSPORT=http` listens on `127.0.0.1:9011/mcp`. Set `S3DFS_MCP_TOKEN` before a client on another host connects. Tool tables and variables are in [MCP](docs/mcp.md).
 
 ## Single-host reference
 
