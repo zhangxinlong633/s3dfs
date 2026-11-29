@@ -12,6 +12,8 @@ S3DFS 是 S3 兼容的对象存储。控制面是 TypeScript（Nest.js / Next.js
 
 系统自带巡检 AI，进程是 `apps/patrol`，不在写入路径上。它每天看索引、block、布局、修复、API、扩缩和告警。活副本不足、空洞过高、写缓冲未落盘，或负载持续高且已配置扩容脚本时，由规则直接做修复、compact、flush 或扩容。模型只把这些数字和已经执行的动作写成给值班人看的中文结论，不读对象正文，也不删除、重启或缩容。默认连本机 LM Studio 的 Gemma 4 26B。`S3DFS_PATROL_MODEL=off` 时仍做规则巡检。结论在 `GET /_s3dfs/decisions`，同时写成 `reports/` 下的 HTML。
 
+Agent 走同一套集群。`pnpm mcp` 给已经在 `:9000` 上的 API 签名。`put_object` 写进的对象，和 `memory_write` 记下的笔记，都留在索引和 block 副本上。另一台机器只要用同一个 API 地址、同一对密钥、同一个记忆桶和命名空间，就能接着读。回合开头调用 `agent_brief`。给 agent 的约定写在 [给 Agent](docs/agent.md)。
+
 ## 功能
 
 完整变量和行为见 [能力](docs/capabilities.md)。
@@ -30,6 +32,7 @@ S3DFS 是 S3 兼容的对象存储。控制面是 TypeScript（Nest.js / Next.js
 | 空间与扩缩 | 删除后 compact 回收空洞。配置脚本后按容量和延迟扩缩索引、block 或 API |
 | 控制台与挂载 | 控制台看统计、桶和节点。`s3dfs-fuse` 把一个桶挂成本地目录 |
 | 自带巡检 AI | 规则执行修复、compact、flush 和已配置的扩容。简报含现状、相比上次、已执行和值班下一步，并写成 HTML。模型据此写中文结论 |
+| Agent 的 MCP 与记忆 | MCP 客户端在正在服务的 API 上列举、读取和写入对象。笔记在 `agent-memory` 桶，每个命名空间用一份 `_catalog` 查找。同一 API 地址和密钥可以在另一台机器上接着用 |
 
 尚未提供：目标集群上的容量数字，以及纠删码、站点复制、Object Lock、配额、审计、多用户 IAM 和 KMS。超过 1 MiB 的原始 Put 已按块转发，`aws-chunked` 仍整段缓冲。清单见 [待办](docs/todo.md)。
 
@@ -39,6 +42,7 @@ S3DFS 是 S3 兼容的对象存储。控制面是 TypeScript（Nest.js / Next.js
 | --- | --- | --- |
 | [架构](docs/architecture.md) | 需要看进程边界的人 | 控制台、API、索引、block、引擎各管什么 |
 | [能力](docs/capabilities.md) | 对接接口和配置的人 | 已提供的 S3 能力与环境变量 |
+| [给 Agent](docs/agent.md) | 要读写这套集群的 agent | 先调哪个工具、笔记放在哪、换机器以后还在不在 |
 | [MCP](docs/mcp.md) | 把 agent 客户端接到集群的人 | MCP 进程如何调用现有 API，以及怎么启动 |
 | [部署](docs/deploy.md) | 规划机器和值班的人 | 角色、副本、入口，以及 systemd、Docker、Kubernetes 的例子 |
 | [上线标准](docs/diff/production.md) | 决定能否承接业务数据的人 | 验收项和目标集群演练 |
@@ -159,9 +163,31 @@ node packages/engine/scripts/test-span.mjs
 bun scripts/test-split.mjs
 ```
 
-## MCP
+## 给 Agent
 
-`pnpm mcp` 在前台启动 MCP 服务。它给已经监听在 `:9000` 的 API 签名，自己不落盘。默认走 stdio。`S3DFS_MCP_TRANSPORT=http` 时监听 `127.0.0.1:9011/mcp`。对象工具对应 S3 API，集群工具对应 `/_s3dfs/`。`memory_write` 和 `memory_search` 把 agent 的笔记存在 `agent-memory` 桶里。接入方式、工具列表和这次没做的操作见 [MCP](docs/mcp.md)。
+调用工具前先读 [给 Agent](docs/agent.md)。
+
+MCP 进程是 `apps/mcp`。它调用正在服务这套集群的 S3 API。`put_object` 和 `memory_write` 落到索引和 block 副本上，不留在 MCP 进程里。
+
+| 先调 | 读到什么 |
+| --- | --- |
+| `agent_brief` | 该命名空间最新笔记，外加 `GET /_s3dfs/health` |
+| `memory_search` | 命名空间的 `_catalog`：key、标签、摘要；笔记不超过 512 字时带全文 |
+| `memory_read` | 一条完整笔记。没有这个 key 时 `found` 为 false |
+| `memory_write` | 把事实写到 `agent-memory` 的 `{namespace}/{key}` |
+| `get_object` / `put_object` | 调用者指定的桶里的一个对象。经 MCP 的正文默认不超过 1 MiB |
+
+换机器时，把 MCP 指到同一个 `S3DFS_API_URL`，并带上同一对 `S3DFS_ACCESS_KEY`、`S3DFS_SECRET_KEY`、同一个记忆桶和命名空间。另一套集群不会自动收到这些对象。没有交给 `memory_write` 的对话文字不会被存下。
+
+```bash
+export S3DFS_API_URL=http://127.0.0.1:9000
+export S3DFS_ACCESS_KEY=访问密钥
+export S3DFS_SECRET_KEY=秘密密钥
+export S3DFS_PATROL_TOKEN=巡检令牌
+pnpm mcp
+```
+
+默认是 stdio。`S3DFS_MCP_TRANSPORT=http` 时监听 `127.0.0.1:9011/mcp`。别的机器来连之前要设置 `S3DFS_MCP_TOKEN`。工具表和变量见 [MCP](docs/mcp.md)。
 
 ## 本机参考
 

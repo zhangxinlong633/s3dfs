@@ -167,4 +167,4 @@
 
 ## 10. MCP
 
-`apps/mcp` 是给 MCP 客户端用的进程。对象工具走 S3 API，集群工具走 `/_s3dfs/`。`memory_write` 把一条笔记写成 `agent-memory` 桶里的对象，给 agent 当长期记忆。它不打开磁盘，也不另写一套存储。stdio 和 Streamable HTTP 都能接。用法、凭证和这次没做的操作见 [MCP](mcp.md)。
+`apps/mcp` 是给 MCP 客户端用的进程。对象工具走 S3 API，集群工具走 `/_s3dfs/`。`memory_write` 把一条笔记写成 `agent-memory` 桶里的对象，给 agent 当长期记忆。同一 API 地址、同一对密钥和同一个命名空间，换一台机器还能读到这些对象和笔记。它不打开磁盘，也不另写一套存储。stdio 和 Streamable HTTP 都能接。给 agent 的约定见 [给 Agent](agent.md)，用法和凭证见 [MCP](mcp.md)。
