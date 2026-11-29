@@ -161,7 +161,7 @@ bun scripts/test-split.mjs
 
 ## MCP
 
-`pnpm mcp` 在前台启动 MCP 服务。它给已经监听在 `:9000` 的 API 签名，自己不落盘。默认走 stdio。`S3DFS_MCP_TRANSPORT=http` 时监听 `127.0.0.1:9011/mcp`。对象工具对应 S3 API，集群工具对应 `/_s3dfs/`。接入方式、工具列表和这次没做的操作见 [MCP](docs/mcp.md)。
+`pnpm mcp` 在前台启动 MCP 服务。它给已经监听在 `:9000` 的 API 签名，自己不落盘。默认走 stdio。`S3DFS_MCP_TRANSPORT=http` 时监听 `127.0.0.1:9011/mcp`。对象工具对应 S3 API，集群工具对应 `/_s3dfs/`。`memory_write` 和 `memory_search` 把 agent 的笔记存在 `agent-memory` 桶里。接入方式、工具列表和这次没做的操作见 [MCP](docs/mcp.md)。
 
 ## 本机参考
 

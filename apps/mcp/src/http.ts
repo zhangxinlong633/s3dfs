@@ -133,7 +133,11 @@ export function startMcpHttp(config: S3dfsConfig, client: S3dfsClient): Promise<
       sendJson(res, 503, 'Too many open sessions');
       return;
     }
-    const mcp = createS3dfsMcpServer(client);
+    const mcp = createS3dfsMcpServer(client, {
+      bucket: config.memoryBucket,
+      namespace: config.memoryNamespace,
+      now: config.now,
+    });
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: () => randomUUID(),
       enableJsonResponse: true,

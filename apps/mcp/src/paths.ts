@@ -2,6 +2,14 @@ import { S3dfsApiError } from './errors.ts';
 import { encodeRfc3986 } from './sign.ts';
 
 const BUCKET = /^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/;
+const NAMESPACE = /^[a-z0-9][a-z0-9-]{0,62}$/;
+
+/** One path segment. A namespace cannot climb out of the memory prefix. */
+export function assertNamespace(namespace: string): void {
+  if (!NAMESPACE.test(namespace)) {
+    throw new S3dfsApiError(400, 'InvalidArgument', 'Memory namespace must be lowercase letters, digits, and hyphens');
+  }
+}
 
 /** DNS-style bucket names. Dot segments are rejected because the URL parser would leave the bucket. */
 export function assertBucket(bucket: string): void {

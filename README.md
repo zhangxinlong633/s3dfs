@@ -155,7 +155,7 @@ aws --endpoint-url http://127.0.0.1:9000 s3 cp s3://logs/a.log ./a.log
 
 ## MCP
 
-`pnpm mcp` starts a Model Context Protocol server in the foreground. It signs requests to the API already listening on `:9000`. stdio is the default. `S3DFS_MCP_TRANSPORT=http` listens on `127.0.0.1:9011/mcp`. Object tools are the S3 API. Cluster tools are `/_s3dfs/`. Setup, the tool list, and what this version leaves out are in [MCP](docs/mcp.md).
+`pnpm mcp` starts a Model Context Protocol server in the foreground. It signs requests to the API already listening on `:9000`. stdio is the default. `S3DFS_MCP_TRANSPORT=http` listens on `127.0.0.1:9011/mcp`. Object tools are the S3 API. Cluster tools are `/_s3dfs/`. `memory_write` and `memory_search` keep agent notes as objects in the `agent-memory` bucket. Setup, the tool list, and what this version leaves out are in [MCP](docs/mcp.md).
 
 ## Single-host reference
 

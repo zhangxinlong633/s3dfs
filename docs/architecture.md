@@ -25,7 +25,7 @@ S3DFS 是 S3 兼容的对象存储。控制面用 TypeScript，数据通路的�
 - **本机磁盘**（同一 API 进程里的 C 引擎，数据端口 :9100）：对象打进追加式 1GB block 文件。一块盘默认同时开 8 个 `.blk`，最多 32 个（`S3DFS_WRITE_BLOCKS`）。每个写入线程只打开自己的一个文件。按 `recId` 在这个文件的页里读一格，得到偏移后再读对象。见 [recId 页](design-recid-page.md)。
 - **存储引擎**（`packages/engine`）：C 实现追加式 block 文件。记录是带校验的 TLV 帧，方便以后加字段；也可以扫描全部 `.blk` 重建索引。
 - **巡检 AI**（`apps/patrol`，TypeScript，随仓库提供）：不在写入路径上。规则根据模块快照执行修复、compact、flush 或扩容。Deep Agents 把发现和已执行的动作写成中文结论，不读对象正文，不删除、不重启、不缩容。说明见 [能力](capabilities.md#9-模块巡检)。
-- **MCP**（`apps/mcp`，TypeScript）：给 MCP 客户端用的独立进程。它把工具调用转成对已经在跑的 S3 API 的 HTTP 请求，不打开 block，也不写索引。说明见 [MCP](mcp.md)。
+- **MCP**（`apps/mcp`，TypeScript）：给 MCP 客户端用的独立进程。它把工具调用转成对已经在跑的 S3 API 的 HTTP 请求，不打开 block，也不写索引。agent 的长期记忆也是这个桶里的对象。说明见 [MCP](mcp.md)。
 
 对象值写在各 block 节点 `data/blocks/` 下的大文件里，默认每块 1GB（`S3DFS_BLOCK_SIZE`），写满再切新文件。
 
