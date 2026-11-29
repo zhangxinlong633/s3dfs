@@ -39,6 +39,7 @@ S3DFS 是 S3 兼容的对象存储。控制面是 TypeScript（Nest.js / Next.js
 | --- | --- | --- |
 | [架构](docs/architecture.md) | 需要看进程边界的人 | 控制台、API、索引、block、引擎各管什么 |
 | [能力](docs/capabilities.md) | 对接接口和配置的人 | 已提供的 S3 能力与环境变量 |
+| [MCP](docs/mcp.md) | 把 agent 客户端接到集群的人 | MCP 进程如何调用现有 API，以及怎么启动 |
 | [部署](docs/deploy.md) | 规划机器和值班的人 | 角色、副本、入口，以及 systemd、Docker、Kubernetes 的例子 |
 | [上线标准](docs/diff/production.md) | 决定能否承接业务数据的人 | 验收项和目标集群演练 |
 | [规模说明](docs/scale.md) | 评估容量和排机器的人 | 100 EB 业务容量如何换成 block 与索引，以及 50 PB 磁盘的案例 |
@@ -71,6 +72,7 @@ flowchart LR
 apps/api         Nest.js 12，S3 API、本机 packed-block 引擎、可选的内嵌索引，默认 :9000
 apps/web         Next.js 16 控制台，默认 :9001
 apps/patrol      巡检进程，TypeScript 的 Deep Agents
+apps/mcp         MCP 服务。只调用已经启动的 S3 API，不打开磁盘
 packages/engine  C 引擎与 N-API 绑定
 packages/control 索引客户端、放置、健康检查
 docs/            产品与设计文档
@@ -92,6 +94,7 @@ pnpm dev:index    # http://127.0.0.1:9800
 pnpm dev:api      # http://127.0.0.1:9000
 pnpm dev:web      # http://127.0.0.1:9001
 S3DFS_PATROL_TOKEN=本机凭证 S3DFS_PATROL_INTERVAL_MS=0 pnpm patrol
+S3DFS_API_URL=http://127.0.0.1:9000 pnpm mcp
 ```
 
 `pnpm dev:api` 把副本设为 1 并关闭严格布局，供单机开发。巡检进程和 API 使用同一个 `S3DFS_PATROL_TOKEN`。生产部署见 [部署](docs/deploy.md)。第一次从自启到模型结论的记录见 [里程碑](docs/milestones/2026-11-20-first-patrol.md)。
@@ -155,6 +158,10 @@ pnpm --filter @s3dfs/control build
 node packages/engine/scripts/test-span.mjs
 bun scripts/test-split.mjs
 ```
+
+## MCP
+
+`pnpm mcp` 在前台启动 MCP 服务。它给已经监听在 `:9000` 的 API 签名，自己不落盘。默认走 stdio。`S3DFS_MCP_TRANSPORT=http` 时监听 `127.0.0.1:9011/mcp`。对象工具对应 S3 API，集群工具对应 `/_s3dfs/`。接入方式、工具列表和这次没做的操作见 [MCP](docs/mcp.md)。
 
 ## 本机参考
 

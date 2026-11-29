@@ -164,3 +164,7 @@
 | `S3DFS_PATROL_MODEL_PARAMS` | `26000000000` | 小于 260 亿则不调用模型 |
 | `S3DFS_PATROL_INTERVAL_MS` | `86400000` | 巡检进程的间隔。`0` 表示只跑一次 |
 | `S3DFS_PATROL_REPORT_DIR` | `reports` | HTML 报告目录，相对路径按进程当前目录解析 |
+
+## 10. MCP
+
+`apps/mcp` 是给 MCP 客户端用的进程。对象工具走 S3 API，集群工具走 `/_s3dfs/`。它不打开磁盘，也不另写一套存储。stdio 和 Streamable HTTP 都能接。用法、凭证和这次没做的操作见 [MCP](mcp.md)。

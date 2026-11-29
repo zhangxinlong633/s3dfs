@@ -805,6 +805,17 @@ describe('s3 surface that was still open', () => {
     const removed = await call(backend, { method: 'DELETE', path: '/other/free.txt' }, { config, meta });
     expect(removed.status).toBe(204);
   });
+
+  test('decodes a percent-encoded key and lists that key', async () => {
+    const backend = new MemBackend();
+    const put = await call(backend, { method: 'PUT', path: '/logs/a%20b.txt', body: Buffer.from('hi') });
+    expect(put.status).toBe(200);
+    const got = await call(backend, { method: 'GET', path: '/logs/a%20b.txt' });
+    expect(got.status).toBe(200);
+    expect(got.body.toString('utf8')).toBe('hi');
+    const listed = await call(backend, { method: 'GET', path: '/logs' });
+    expect(listed.body.toString('utf8')).toContain('<Key>a b.txt</Key>');
+  });
 });
 
 function signedPut(path: string, body: Buffer, account: { accessKeyId: string; secretAccessKey: string }, now: number): S3Request {
