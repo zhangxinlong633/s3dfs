@@ -125,14 +125,17 @@ HTTP：
 | `repair` | `POST /_s3dfs/repair` |
 | `run_patrol` | `POST /_s3dfs/patrol`。可能修复副本、compact、flush，并在配了扩容脚本时扩容。不删除对象，不缩容，不重启 |
 
-记忆工具把一条笔记存成记忆桶里的一个对象。默认桶是 `agent-memory`，默认命名空间是 `default`。对象 key 是 `{namespace}/{key}`，正文是 JSON：`text`、`tags`、`updatedAt`。这是给 agent 用的长期记忆，仍然走 S3 API，没有另一套索引。`memory_search` 的 `query` 在 key、正文和标签里做子串匹配，一次最多扫 200 个对象。`nextToken` 再传回 `startAfter` 可以继续扫。
+记忆仍是 S3 对象。每个命名空间另有一个 `_catalog` 对象，记下 key、标签、摘要和较短的正文。`memory_search` 和 `agent_brief` 只读这一份目录，不再把每条笔记都下载一遍。目录更新带 `If-Match`，冲突时重试，避免两次写入互相丢掉条目。用户 key 不能以 `_` 开头。短于 512 字的笔记会把全文放进目录；更长的只留摘要，需要全文时再 `memory_read`。
+
+`agent_brief` 一次返回该命名空间最新的笔记和 `GET /_s3dfs/health`，给一轮对话开头用。
 
 | 工具 | API |
 | --- | --- |
-| `memory_write` | `PUT /{memory-bucket}/{namespace}/{key}`。同一个 key 会被覆盖 |
+| `agent_brief` | 读 `{namespace}/_catalog`，再 `GET /_s3dfs/health` |
+| `memory_write` | `PUT` 笔记，并更新 `_catalog`。同一个 key 会被覆盖 |
 | `memory_read` | `GET` 这一条。没有这条笔记时返回 `found: false` |
-| `memory_search` | `GET /{memory-bucket}?prefix={namespace}/`，再按 `query` 过滤 |
-| `memory_delete` | `DELETE` 这一条 |
+| `memory_search` | 只读 `_catalog`，按 key、摘要、短正文和标签过滤 |
+| `memory_delete` | `DELETE` 这一条，并从 `_catalog` 去掉 |
 
 资源是只读的同一批 JSON：`s3dfs://health`、`s3dfs://stats`、`s3dfs://cluster`、`s3dfs://metrics`、`s3dfs://modules`、`s3dfs://decisions`、`s3dfs://buckets`、`s3dfs://memory`。`s3dfs://buckets/{bucket}/objects` 是该桶的第一页，最多 100 个 key。`s3dfs://memory/{namespace}` 是该命名空间的笔记。
 
@@ -183,7 +186,7 @@ export S3DFS_PATROL_TOKEN=...
 pnpm mcp
 ```
 
-stdio is the default. HTTP is `S3DFS_MCP_TRANSPORT=http` on `127.0.0.1:9011/mcp`. Set `S3DFS_MCP_TOKEN` before binding any other host. Object tools map to path-style S3. Cluster tools map to the admin routes listed above. `memory_write`, `memory_read`, `memory_search`, and `memory_delete` keep agent notes as objects in `agent-memory` (override with `S3DFS_MEMORY_BUCKET`). `put_object` and `get_object` stop at 1 MiB unless `S3DFS_MCP_MAX_OBJECT_BYTES` says otherwise. `run_patrol` can repair, compact, flush, and scale up. It does not delete objects.
+stdio is the default. HTTP is `S3DFS_MCP_TRANSPORT=http` on `127.0.0.1:9011/mcp`. Set `S3DFS_MCP_TOKEN` before binding any other host. Object tools map to path-style S3. Cluster tools map to the admin routes listed above. `agent_brief` returns the newest notes and cluster health. `memory_search` reads one catalog object per namespace. Notes stay in `agent-memory` (override with `S3DFS_MEMORY_BUCKET`). `put_object` and `get_object` stop at 1 MiB unless `S3DFS_MCP_MAX_OBJECT_BYTES` says otherwise. `run_patrol` can repair, compact, flush, and scale up. It does not delete objects.
 
 Cursor stdio config uses `bun` and `apps/mcp/src/main.ts`. Release archives use `bun /opt/s3dfs/mcp/main.js`. HTTP clients use the URL `http://127.0.0.1:9011/mcp` and `Authorization: Bearer`.
 

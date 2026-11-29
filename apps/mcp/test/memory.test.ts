@@ -144,12 +144,19 @@ describe('agent memory', () => {
 
   test('notes round-trip through handleS3 and a query returns only the matching text', async () => {
     const api = await listen(new Mem());
+    const gets: string[] = [];
+    const fetchImpl: typeof fetch = async (input, init) => {
+      if ((init?.method ?? 'GET') === 'GET') {
+        gets.push(new URL(String(input)).pathname);
+      }
+      return fetch(input, init);
+    };
     const client = new S3dfsClient(loadConfig({
       S3DFS_API_URL: api.url,
       S3DFS_ACCESS_KEY: 'AKID',
       S3DFS_SECRET_KEY: 'secret',
       S3DFS_MEMORY_BUCKET: 'agent-memory',
-    }));
+    }), fetchImpl);
     const now = () => new Date('2026-11-29T01:02:03.000Z');
     const memory = new AgentMemory(client, 'agent-memory', 'default', now);
     const mcp = createS3dfsMcpServer(client, { bucket: 'agent-memory', namespace: 'default', now });
@@ -159,6 +166,7 @@ describe('agent memory', () => {
     await agent.connect(clientTransport);
     try {
       const names = (await agent.listTools()).tools.map((tool) => tool.name);
+      expect(names).toContain('agent_brief');
       expect(names).toContain('memory_write');
       expect(names).toContain('memory_search');
       await agent.callTool({
@@ -166,11 +174,18 @@ describe('agent memory', () => {
         arguments: { key: 'drink', text: 'Ada prefers tea', tags: ['taste'] },
       });
       await memory.write({ namespace: 'ada', key: 'city', text: 'Ada lives in Hangzhou' });
+      await memory.write({ namespace: 'ada', key: 'food', text: 'Ada eats noodles' });
       const recalled = await agent.callTool({ name: 'memory_read', arguments: { key: 'drink' } });
       expect(textOf(recalled)).toContain('Ada prefers tea');
+      gets.length = 0;
       const found = await memory.search({ namespace: 'ada', query: 'hangzhou' });
       expect(found.memories.map((item) => item.key)).toEqual(['city']);
+      expect(found.memories[0]?.text).toContain('Hangzhou');
       expect(found.truncated).toBe(false);
+      expect(gets).toEqual(['/agent-memory/ada/_catalog']);
+      const brief = await memory.brief('ada');
+      expect(brief.memories.map((item) => item.key)).toEqual(['food', 'city']);
+      expect(typeof brief.health).toBe('object');
       const missed = await memory.read({ namespace: 'ada', key: 'missing' });
       expect(missed).toEqual({ found: false, namespace: 'ada', key: 'missing' });
       const forgotten = await agent.callTool({ name: 'memory_delete', arguments: { key: 'drink' } });
@@ -194,6 +209,7 @@ describe('agent memory', () => {
     });
     const memory = new AgentMemory(client, 'agent-memory', 'default');
     await expect(memory.write({ namespace: '../_s3dfs', key: 'flush', text: 'no' })).rejects.toBeInstanceOf(S3dfsApiError);
+    await expect(memory.write({ key: '_catalog', text: 'no' })).rejects.toBeInstanceOf(S3dfsApiError);
     expect(called).toBe(false);
   });
 });

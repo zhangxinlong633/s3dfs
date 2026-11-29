@@ -6,9 +6,10 @@ import { S3dfsApiError } from './errors.ts';
 import { AgentMemory } from './memory.ts';
 
 const INSTRUCTIONS = [
-  'This server calls an existing S3DFS HTTP API. It does not store bytes itself.',
-  'Object tools use the S3 API. Cluster tools use /_s3dfs/.',
-  'Memory tools store agent notes as objects in the memory bucket. Search before answering about prior facts, and write a note when a fact should survive this conversation.',
+  'This server is the agent interface for an existing S3DFS API. It does not store bytes itself.',
+  'Start a turn with agent_brief. It returns the newest notes and cluster health in one call.',
+  'memory_search reads one catalog object per namespace. memory_read loads the full note. memory_write replaces the same key.',
+  'Object tools are the S3 API. Cluster tools are /_s3dfs/. Use them when the user asks for a bucket or for repair.',
   'put_object, get_object, and memory text stop at S3DFS_MCP_MAX_OBJECT_BYTES, 1 MiB unless configured otherwise.',
   'run_patrol may repair replicas, compact, flush, or scale up. It does not delete objects or scale down.',
 ].join(' ');
@@ -203,8 +204,15 @@ export function createS3dfsMcpServer(client: S3dfsClient, memoryOptions: MemoryO
   );
 
   tool(
+    'agent_brief',
+    'Start of an agent turn. Returns the newest notes in the namespace and GET /_s3dfs/health. One catalog read plus the health endpoint.',
+    { namespace: z.string().optional() },
+    readOnly,
+    (args) => memory.brief(optStr(args, 'namespace')),
+  );
+  tool(
     'memory_write',
-    'Remember one fact. PUT /{memory-bucket}/{namespace}/{key} as JSON. The same key is replaced. The default bucket is agent-memory and the default namespace is default.',
+    'Remember one fact. Writes the note object and updates the namespace catalog. The same key is replaced. Default bucket agent-memory, default namespace default.',
     {
       key: z.string().describe('Stable name for this note'),
       text: z.string().describe('The fact to remember'),
@@ -232,7 +240,7 @@ export function createS3dfsMcpServer(client: S3dfsClient, memoryOptions: MemoryO
   );
   tool(
     'memory_search',
-    'List notes in one namespace. query keeps notes whose key, text, or tags contain it, scanning at most 200 objects. Pass nextToken back as startAfter to continue.',
+    'Find notes from the namespace catalog, newest first. query matches key, preview, short text, and tags. A hit without text needs memory_read. Pass nextToken as startAfter to continue.',
     {
       query: z.string().optional(),
       namespace: z.string().optional(),
@@ -331,8 +339,8 @@ export function createS3dfsMcpServer(client: S3dfsClient, memoryOptions: MemoryO
           content: {
             type: 'text',
             text: [
-              'Call memory_search before relying on anything remembered earlier.',
-              'When you learn a fact that should still be true next session, call memory_write with a stable key.',
+              'Call agent_brief at the start of a turn. Use memory_search when the brief is not enough, and memory_read when a hit has no text.',
+              'When a fact should still be true next session, call memory_write with a stable key.',
               'Use a namespace per agent or topic. Do not store credentials, signing keys, or whole object bodies.',
             ].join(' '),
           },

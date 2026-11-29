@@ -143,16 +143,25 @@ export class S3dfsClient {
     text?: string;
     base64?: string;
     metadata?: Record<string, string>;
+    ifMatch?: string;
+    ifNoneMatch?: string;
   }): Promise<ObjectHead> {
     if (Boolean(input.text !== undefined) === Boolean(input.base64 !== undefined)) {
       throw new S3dfsApiError(400, 'InvalidArgument', 'put_object needs exactly one of text or base64');
     }
     const body = input.text !== undefined ? Buffer.from(input.text, 'utf8') : decodeBase64(input.base64 ?? '');
     this.assertSize(body.length);
-    const res = await this.s3('PUT', objectPath(input.bucket, input.key), new URLSearchParams(), body, {
+    const headers: Record<string, string> = {
       'content-type': 'application/octet-stream',
       ...metaHeaders(input.metadata),
-    });
+    };
+    if (input.ifMatch) {
+      headers['if-match'] = input.ifMatch;
+    }
+    if (input.ifNoneMatch) {
+      headers['if-none-match'] = input.ifNoneMatch;
+    }
+    const res = await this.s3('PUT', objectPath(input.bucket, input.key), new URLSearchParams(), body, headers);
     return objectHead(res.status, res.headers);
   }
 
