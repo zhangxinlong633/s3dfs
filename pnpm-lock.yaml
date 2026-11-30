@@ -6,7 +6,7 @@ settings:
 
 patchedDependencies:
   classic-level@3.0.0:
-    hash: 4ylgglym2w3vrvjwi5ic7gcaeq
+    hash: sd6dywfp3u6bpabgy7z74j7cx4
     path: patches/classic-level@3.0.0.patch
 
 importers:
@@ -129,7 +129,7 @@ importers:
     dependencies:
       classic-level:
         specifier: ^3.0.0
-        version: 3.0.0(patch_hash=4ylgglym2w3vrvjwi5ic7gcaeq)
+        version: 3.0.0(patch_hash=sd6dywfp3u6bpabgy7z74j7cx4)
     devDependencies:
       '@types/node':
         specifier: ^26.6.6
@@ -2637,7 +2637,7 @@ snapshots:
 
   chownr@3.0.0: {}
 
-  classic-level@3.0.0(patch_hash=4ylgglym2w3vrvjwi5ic7gcaeq):
+  classic-level@3.0.0(patch_hash=sd6dywfp3u6bpabgy7z74j7cx4):
     dependencies:
       abstract-level: 3.1.1
       module-error: 1.0.2
