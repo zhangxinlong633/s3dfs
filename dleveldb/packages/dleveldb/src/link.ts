@@ -24,6 +24,7 @@ type FrameHeader = {
   target?: string;
   vnodeId?: string;
   mtimeMs?: number;
+  states?: boolean;
   vnodes?: VnodeInfo[];
   key?: string;
   opts?: ScanOptions;
@@ -263,7 +264,7 @@ async function dispatch(db: DLevelDB, header: FrameHeader, payload: Buffer): Pro
       if (!header.key || !header.vnodeId) {
         throw new DLevelDBError('BAD_REQUEST', 'missing key or vnode');
       }
-      return { json: { deleted: await db.replicateLocalDelete(header.vnodeId, header.key) }, payload: Buffer.alloc(0) };
+      return { json: { deleted: await db.replicateLocalDelete(header.vnodeId, header.key, header.mtimeMs) }, payload: Buffer.alloc(0) };
     }
     case 'get':
     case 'head': {
@@ -297,10 +298,14 @@ async function dispatch(db: DLevelDB, header: FrameHeader, payload: Buffer): Pro
         const meta = await db.localAnyHead(header.key);
         return meta ? { json: metaOf(meta), payload: Buffer.alloc(0) } : { json: { missing: true }, payload: Buffer.alloc(0) };
       }
-      const found = await db.localAnyGet(header.key);
-      return found
-        ? { json: metaOf(found), payload: found.value }
-        : { json: { missing: true }, payload: Buffer.alloc(0) };
+      const state = await db.localAnyState(header.key);
+      if (!state || (state.tombstone && !header.states)) {
+        return { json: { missing: true }, payload: Buffer.alloc(0) };
+      }
+      return {
+        json: { ...metaOf(state), tombstone: state.tombstone },
+        payload: state.tombstone ? Buffer.alloc(0) : state.value,
+      };
     }
     case 'scan':
       return { json: await db.scanLocalPrimaries(header.opts ?? {}), payload: Buffer.alloc(0) };
@@ -436,8 +441,23 @@ export class LinkTransport implements ChordTransport {
     return !!body.deleted;
   }
 
-  async replicateDelete(address: string, ownerVnodeId: string, key: string): Promise<void> {
-    await this.jsonAt(address, 'replicateDelete', { key, vnodeId: ownerVnodeId });
+  async replicateDelete(address: string, ownerVnodeId: string, key: string, mtimeMs?: number): Promise<void> {
+    await this.jsonAt(address, 'replicateDelete', { key, vnodeId: ownerVnodeId, mtimeMs });
+  }
+
+  async proxyGetState(address: string, key: string): Promise<(KVValue & { tombstone: boolean }) | null> {
+    const res = await this.peer(address).call({ op: 'getAny', key, states: true }, undefined, this.timeoutMs);
+    const meta = res.json as { missing?: boolean; size?: number; crc?: number; mtimeMs?: number; tombstone?: boolean };
+    if (meta.missing) {
+      return null;
+    }
+    return {
+      value: res.payload,
+      size: meta.size ?? res.payload.length,
+      crc: meta.crc ?? 0,
+      mtimeMs: meta.mtimeMs ?? 0,
+      tombstone: meta.tombstone === true,
+    };
   }
 
   async proxyGet(address: string, key: string, vnodeId: string): Promise<KVValue | null> {

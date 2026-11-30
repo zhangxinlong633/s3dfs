@@ -202,7 +202,7 @@ export interface LocalDisk {
   put(key: string, value: Buffer, meta?: BlockPutMeta): ExtentLocator | Promise<ExtentLocator>;
   get(key: string, loc: ExtentLocator, range?: { start: number; end: number }): ObjectValue | null | Promise<ObjectValue | null>;
   head(key: string, loc: ExtentLocator): { size: number; crc: number; mtimeMs: number } | null | Promise<{ size: number; crc: number; mtimeMs: number } | null>;
-  tombstone(key: string): void | Promise<void>;
+  tombstone(key: string, recId?: number): void | boolean | Promise<void | boolean>;
   beginWrite(key: string): {
     write(chunk: Buffer): void | Promise<void>;
     finish(meta?: BlockPutMeta): ExtentLocator | Promise<ExtentLocator>;
@@ -271,11 +271,11 @@ export class ObjectCluster {
     return blockHead(address, key, loc);
   }
 
-  private dropBytes(address: string, key: string): Promise<void> {
-    if (this.owns(address)) {
-      return Promise.resolve(this.local!.tombstone(key));
-    }
-    return blockTombstone(address, key);
+  private async dropBytes(address: string, key: string, recId?: number): Promise<boolean> {
+    const result = this.owns(address)
+      ? await Promise.resolve(this.local!.tombstone(key, recId))
+      : await blockTombstone(address, key, recId);
+    return result !== false;
   }
 
   private openWrite(address: string, key: string): ReturnType<typeof blockWriteBegin> {
@@ -843,6 +843,10 @@ export class ObjectCluster {
       }
     }
     if (locs.length > 0) {
+      if (!last && !this.blockStarting(locs)) {
+        await this.forgetMissing(objectKey, locs);
+        return null;
+      }
       const why = last ? String(last) : 'every copy is missing on its block';
       throw new ControlError('BLOCK_UNAVAILABLE', `all data replicas failed for ${bucket}/${key}: ${why}`);
     }
@@ -884,10 +888,12 @@ export class ObjectCluster {
         last = err;
       }
     }
-    throw new ControlError(
-      'BLOCK_UNAVAILABLE',
-      `ranged read failed for ${bucket}/${key}: ${last ? String(last) : 'every copy is missing on its block'}`,
-    );
+    if (!last && !this.blockStarting(locs)) {
+      await this.forgetMissing(objectKey, locs);
+      return null;
+    }
+    const why = last ? String(last) : 'every copy is missing on its block';
+    throw new ControlError('BLOCK_UNAVAILABLE', `ranged read failed for ${bucket}/${key}: ${why}`);
   }
 
   async head(bucket: string, key: string): Promise<Omit<ObjectValue, 'value'> | null> {
@@ -910,11 +916,27 @@ export class ObjectCluster {
       }
       return false;
     }
-    await Promise.allSettled(locs.map((loc) => this.releaseLocator(loc, objectKey)));
-    const size = locs[0]?.size ?? 0;
+    let removed = false;
+    let superseded = false;
     for (const loc of locs) {
-      await this.kv.delete(locatorKey(objectKey, loc.replica));
+      const dropped = await this.releaseLocator(loc, objectKey);
+      if (!dropped) {
+        // 块上已经是更新的写入。不能按这次看到的旧 recId 把新索引删掉。
+        superseded = true;
+        continue;
+      }
+      const indexKey = locatorKey(objectKey, loc.replica);
+      const raw = await this.kv.get(indexKey);
+      const current = raw ? parseLocator(raw.value) : null;
+      if (current && current.recId === loc.recId && current.nodeId === loc.nodeId) {
+        await this.kv.delete(indexKey);
+        removed = true;
+      }
     }
+    if (!removed) {
+      return superseded;
+    }
+    const size = locs[0]?.size ?? 0;
     await Promise.all([this.addUsage(bucket, -size), this.noteChange('delete', bucket, key)]);
     return true;
   }
@@ -1039,6 +1061,12 @@ export class ObjectCluster {
             }
             continue;
           }
+        }
+
+        const locs = await this.locators(obj.key);
+        if (locs.length > 0 && (await this.copyState(obj.key, locs)) === 'missing') {
+          await this.forgetMissing(obj.key, locs);
+          continue;
         }
 
         objects.push({
@@ -1218,6 +1246,10 @@ export class ObjectCluster {
       if (away.length > 0) {
         return 'skipped';
       }
+      if ((await this.copyState(objectKey, locs)) === 'missing') {
+        await this.forgetMissing(objectKey, locs);
+        return 'lost';
+      }
       await this.noteLost(objectKey);
       return 'lost';
     }
@@ -1225,6 +1257,10 @@ export class ObjectCluster {
     if (!source) {
       if (away.length > 0) {
         return 'skipped';
+      }
+      if (downLocs.length === 0 && (await this.copyState(objectKey, liveLocs)) === 'missing') {
+        await this.forgetMissing(objectKey, locs);
+        return 'lost';
       }
       await this.noteLost(objectKey);
       return 'lost';
@@ -1440,20 +1476,60 @@ export class ObjectCluster {
     return false;
   }
 
-  private async releaseLocator(loc: ObjectLocator, objectKey: string): Promise<void> {
+  private blockStarting(locs: ObjectLocator[]): boolean {
+    return locs.some((loc) => this.registry.get(loc.nodeId)?.block === 'starting');
+  }
+
+  /** Confirmed 404 from every copy. A transport error stays unknown so a down node is not treated as data loss. */
+  private async copyState(objectKey: string, locs: ObjectLocator[]): Promise<'readable' | 'missing' | 'unknown'> {
+    if (locs.length === 0) {
+      return 'missing';
+    }
+    let sawError = false;
+    for (const loc of locs) {
+      if (this.registry.get(loc.nodeId)?.block === 'starting') {
+        sawError = true;
+        continue;
+      }
+      try {
+        const head = await this.headBytes(loc.address, loc.dataKey ?? objectKey, loc);
+        if (head) {
+          return 'readable';
+        }
+      } catch {
+        sawError = true;
+      }
+    }
+    return sawError ? 'unknown' : 'missing';
+  }
+
+  /** Drop index entries that still name these missing copies, and remember the key as lost. */
+  private async forgetMissing(objectKey: string, locs: ObjectLocator[]): Promise<void> {
+    for (const loc of locs) {
+      const indexKey = locatorKey(objectKey, loc.replica);
+      const raw = await this.kv.get(indexKey);
+      const current = raw ? parseLocator(raw.value) : null;
+      if (current && current.recId === loc.recId && current.nodeId === loc.nodeId) {
+        await this.kv.delete(indexKey);
+      }
+    }
+    await this.noteLost(objectKey);
+  }
+
+  /** False when the block kept a newer record than the one this locator names. */
+  private async releaseLocator(loc: ObjectLocator, objectKey: string): Promise<boolean> {
     const storage = this.refStorageKey(loc);
     const raw = await this.kv.get(storage);
     if (!raw) {
-      await this.dropBytes(loc.address, loc.dataKey ?? objectKey);
-      return;
+      return this.dropBytes(loc.address, loc.dataKey ?? objectKey, loc.recId);
     }
     const next = Number(raw.value.toString('utf8')) - 1;
     if (next <= 0) {
       await this.kv.delete(storage);
-      await this.dropBytes(loc.address, loc.dataKey ?? objectKey);
-    } else {
-      await this.kv.put(storage, Buffer.from(String(next)));
+      return this.dropBytes(loc.address, loc.dataKey ?? objectKey, loc.recId);
     }
+    await this.kv.put(storage, Buffer.from(String(next)));
+    return true;
   }
 
   private canTombstone(nodeId: string): boolean {
@@ -1634,6 +1710,11 @@ export class ObjectCluster {
           kept++;
           continue;
         }
+        const fresh = await this.locators(record.key);
+        if (fresh.some((loc) => loc.nodeId === notice.nodeId && loc.recId === recId)) {
+          kept++;
+          continue;
+        }
         if (!this.canTombstone(notice.nodeId)) {
           await this.queueGc(
             {
@@ -1658,7 +1739,11 @@ export class ObjectCluster {
           continue;
         }
         try {
-          await this.dropBytes(notice.address, record.key);
+          const dropped = await this.dropBytes(notice.address, record.key, recId);
+          if (!dropped) {
+            kept++;
+            continue;
+          }
           removed++;
           await this.dropIndex(`${GC_PREFIX}${notice.nodeId}/${recId}`);
         } catch {

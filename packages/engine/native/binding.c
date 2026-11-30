@@ -1077,8 +1077,8 @@ static napi_value Head(napi_env env, napi_callback_info info)
 
 static napi_value Tombstone(napi_env env, napi_callback_info info)
 {
-    size_t argc = 1;
-    napi_value args[1];
+    size_t argc = 2;
+    napi_value args[2];
     js_store *st = unwrap(env, info, &argc, args);
     if (!st) {
         return NULL;
@@ -1087,6 +1087,8 @@ static napi_value Tombstone(napi_env env, napi_callback_info info)
     char *key;
     uint32_t key_len = 0;
     int rc;
+    uint64_t expect = 0;
+    int applied = 1;
     if (argc < 1) {
         return throw_type(env, "tombstone(key)");
     }
@@ -1094,16 +1096,32 @@ static napi_value Tombstone(napi_env env, napi_callback_info info)
     if (t0 != napi_string) {
         return throw_type(env, "tombstone(key)");
     }
+    if (argc >= 2) {
+        napi_valuetype t1;
+        napi_typeof(env, args[1], &t1);
+        if (t1 == napi_number) {
+            double n = 0;
+            napi_get_value_double(env, args[1], &n);
+            if (n > 0) {
+                expect = (uint64_t)n;
+            }
+        }
+    }
     key = utf8_dup(env, args[0], &key_len);
     if (!key) {
         return throw_rc(env, S3DFS_ERR_NOMEM);
     }
-    rc = s3dfs_tombstone(st->store, key, key_len);
+    rc = s3dfs_tombstone_if(st->store, key, key_len, expect, &applied);
     free(key);
     if (rc != S3DFS_OK) {
         return throw_rc(env, rc);
     }
-    return undefined(env);
+    if (expect == 0) {
+        return undefined(env);
+    }
+    napi_value out;
+    napi_get_boolean(env, applied ? 1 : 0, &out);
+    return out;
 }
 
 typedef struct scan_item {

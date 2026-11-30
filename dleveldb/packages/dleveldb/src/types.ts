@@ -27,6 +27,8 @@ export interface ScanOptions {
   prefix?: string;
   startAfter?: string;
   maxKeys?: number;
+  /** Internal repair scans include delete tombstones. Client scans never set this. */
+  tombstones?: boolean;
 }
 
 export interface ScanResult {

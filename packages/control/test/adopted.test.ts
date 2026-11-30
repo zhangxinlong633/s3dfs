@@ -1,7 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { ObjectCluster, tightestDisks } from '../src/cluster.ts';
 import { NodeRegistry } from '../src/registry.ts';
-import { ControlError } from '../src/types.ts';
 import type { IndexClient, ScanResult } from '../src/kv-client.ts';
 
 class MemIndex {
@@ -83,13 +82,16 @@ describe('bad locator', () => {
 });
 
 describe('unreadable copy', () => {
-  test('get fails closed when every locator is missing on the block', async () => {
+  test('get drops the index when every locator is missing on the block', async () => {
     const previous = globalThis.fetch;
     globalThis.fetch = (async () => new Response(null, { status: 404 })) as typeof fetch;
     const kv = new MemIndex();
     await kv.put('logs/a.txt', Buffer.from(JSON.stringify({ ...locator, replicaCount: 1 })));
     try {
-      await expect(cluster(kv).get('logs', 'a.txt')).rejects.toBeInstanceOf(ControlError);
+      const clusterUnderTest = cluster(kv);
+      expect(await clusterUnderTest.get('logs', 'a.txt')).toBeNull();
+      expect(kv.map.has('logs/a.txt')).toBe(false);
+      expect(await clusterUnderTest.lostKeys()).toContain('logs/a.txt');
     } finally {
       globalThis.fetch = previous;
     }

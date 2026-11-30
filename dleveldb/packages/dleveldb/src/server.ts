@@ -263,12 +263,12 @@ export async function dispatchRpc(db: DLevelDB, req: BufferedRequest, res: Serve
       return true;
     }
     if (pathname === '/replicate-delete' && method === 'POST') {
-      const body = parseJsonBody<{ key?: string; vnode?: string }>(await readBody(req));
+      const body = parseJsonBody<{ key?: string; vnode?: string; mtimeMs?: number }>(await readBody(req));
       if (!body.key || !body.vnode) {
         sendJson(res, 400, { error: 'missing key or vnode' });
         return true;
       }
-      const deleted = await db.replicateLocalDelete(body.vnode, body.key);
+      const deleted = await db.replicateLocalDelete(body.vnode, body.key, body.mtimeMs);
       sendJson(res, 200, { deleted });
       return true;
     }

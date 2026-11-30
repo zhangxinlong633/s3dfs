@@ -169,10 +169,10 @@ export class HttpTransport implements ChordTransport {
     return !!body.deleted;
   }
 
-  async replicateDelete(address: string, ownerVnodeId: string, key: string): Promise<void> {
+  async replicateDelete(address: string, ownerVnodeId: string, key: string, mtimeMs?: number): Promise<void> {
     await this.json(address, '/_dleveldb/replicate-delete', {
       method: 'POST',
-      body: { key, vnode: ownerVnodeId },
+      body: { key, vnode: ownerVnodeId, mtimeMs },
     });
   }
 

@@ -94,6 +94,8 @@ static const char *status_text(int status)
         return "Bad Request";
     case 404:
         return "Not Found";
+    case 409:
+        return "Conflict";
     case 500:
         return "Internal Server Error";
     default:
@@ -666,10 +668,30 @@ static int handle_delete(s3dfs_http *http, int fd, const char *url, const char *
         free(key);
         return write_error(fd, 400, "missing key", keep);
     }
-    rc = s3dfs_tombstone(http->store, key, (uint32_t)strlen(key));
+    uint64_t expect_rec = 0;
+    if (body && body_len) {
+        char *text = (char *)malloc(body_len + 1);
+        const char *rec;
+        if (!text) {
+            free(key);
+            return write_error(fd, 500, "out of memory", keep);
+        }
+        memcpy(text, body, body_len);
+        text[body_len] = 0;
+        rec = json_value(text, "recId");
+        if (rec) {
+            expect_rec = (uint64_t)strtoull(rec, NULL, 10);
+        }
+        free(text);
+    }
+    int applied = 0;
+    rc = s3dfs_tombstone_if(http->store, key, (uint32_t)strlen(key), expect_rec, &applied);
     free(key);
     if (rc != S3DFS_OK) {
         return write_error(fd, 500, err_text(rc), keep);
+    }
+    if (expect_rec && !applied) {
+        return write_error(fd, 409, "recId mismatch", keep);
     }
     return write_json(fd, 200, "{\"ok\":true}", keep);
 }

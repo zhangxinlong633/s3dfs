@@ -2331,16 +2331,24 @@ typedef struct {
     s3dfs_store *s;
     const char *key;
     uint32_t key_len;
+    uint64_t expect_rec;
+    int applied;
     int rc;
 } tomb_job_arg;
 
 static void tomb_job(void *arg)
 {
     tomb_job_arg *job = (tomb_job_arg *)arg;
-    job->rc = s3dfs_tombstone(job->s, job->key, job->key_len);
+    job->rc = s3dfs_tombstone_if(job->s, job->key, job->key_len, job->expect_rec, &job->applied);
 }
 
 int s3dfs_tombstone(s3dfs_store *s, const char *key, uint32_t key_len)
+{
+    int applied = 0;
+    return s3dfs_tombstone_if(s, key, key_len, 0, &applied);
+}
+
+int s3dfs_tombstone_if(s3dfs_store *s, const char *key, uint32_t key_len, uint64_t expect_rec, int *applied)
 {
     if (!s || !key || key_len == 0) {
         return S3DFS_ERR_ARGS;
@@ -2350,15 +2358,36 @@ int s3dfs_tombstone(s3dfs_store *s, const char *key, uint32_t key_len)
         job.s = s;
         job.key = key;
         job.key_len = key_len;
+        job.expect_rec = expect_rec;
+        job.applied = 0;
         job.rc = 0;
         s3dfs_lane_call(s, key, key_len, tomb_job, &job);
+        if (applied) {
+            *applied = job.applied;
+        }
         return job.rc;
+    }
+    if (applied) {
+        *applied = 0;
     }
     uint64_t mtime = now_ms();
     s3dfs_store_lock(s);
     s3dfs_key_ent existing;
-    if (key_map_get(s, key, key_len, &existing) == 0 && existing.rec_id &&
-        existing.kind != S3DFS_KIND_TOMBSTONE) {
+    int have = key_map_get(s, key, key_len, &existing) == 0;
+    if (expect_rec != 0) {
+        if (!have || !existing.rec_id || existing.kind == S3DFS_KIND_TOMBSTONE) {
+            if (applied) {
+                *applied = 1;
+            }
+            s3dfs_store_unlock(s);
+            return S3DFS_OK;
+        }
+        if (existing.rec_id != expect_rec) {
+            s3dfs_store_unlock(s);
+            return S3DFS_OK;
+        }
+    }
+    if (have && existing.rec_id && existing.kind != S3DFS_KIND_TOMBSTONE) {
         retire_chain_unlocked(s, existing.rec_id);
     }
     uint64_t rec_id = lane_alloc_rec(s);
@@ -2371,6 +2400,9 @@ int s3dfs_tombstone(s3dfs_store *s, const char *key, uint32_t key_len)
         if (key_map_put(s, key, key_len, rec_id, S3DFS_KIND_TOMBSTONE) != 0) {
             s3dfs_store_unlock(s);
             return S3DFS_ERR_NOMEM;
+        }
+        if (applied) {
+            *applied = 1;
         }
     }
     s3dfs_store_unlock(s);

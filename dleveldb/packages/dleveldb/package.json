@@ -37,7 +37,7 @@
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "dev": "tsc -p tsconfig.json --watch",
     "start": "bun src/dleveldb.ts",
-    "test": "bun scripts/test-chord.mjs && bun scripts/test-shards.mjs && bun scripts/test-replicas.mjs && bun scripts/test-local-ack.mjs && bun scripts/test-delete-quorum.mjs",
+    "test": "bun scripts/test-chord.mjs && bun scripts/test-shards.mjs && bun scripts/test-replicas.mjs && bun scripts/test-local-ack.mjs && bun scripts/test-delete-quorum.mjs && bun scripts/test-delete-tombstone.mjs",
     "test:chord": "bun scripts/test-chord.mjs",
     "test:shards": "bun scripts/test-shards.mjs",
     "test:replicas": "bun scripts/test-replicas.mjs",

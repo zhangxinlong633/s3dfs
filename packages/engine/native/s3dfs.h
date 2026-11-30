@@ -128,6 +128,8 @@ int s3dfs_put(s3dfs_store *store, const char *key, uint32_t key_len,
 int s3dfs_put_batch(s3dfs_store *store, const s3dfs_put_item *items, uint32_t n,
                     const s3dfs_put_meta *meta, s3dfs_locator *out);
 int s3dfs_tombstone(s3dfs_store *store, const char *key, uint32_t key_len);
+/* Tombstone only when the live rec_id is expect_rec. *applied is 0 when a newer record is current. */
+int s3dfs_tombstone_if(s3dfs_store *store, const char *key, uint32_t key_len, uint64_t expect_rec, int *applied);
 int s3dfs_get_at(s3dfs_store *store, const char *key, uint32_t key_len,
                  const s3dfs_locator *loc, void **out, uint32_t *out_len,
                  uint32_t *crc, uint64_t *mtime_ms);
