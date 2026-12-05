@@ -111,7 +111,7 @@ interface NativeStore {
   writeFinish(id: number, meta?: PutMeta): ExtentLocator;
   writeAbort(id: number): void;
   head(key: string, locator: ExtentLocator): ObjectMeta | null;
-  tombstone(key: string): void;
+  tombstone(key: string, recId?: number): boolean | void;
   scan(): ScanEntry[];
   scanAsync(): Promise<ScanEntry[]>;
   audit(): { records: number; bad: number; bytes: number };
@@ -196,8 +196,12 @@ export class Store {
     return this.inner.head(key, locator);
   }
 
-  tombstone(key: string): void {
-    this.inner.tombstone(key);
+  tombstone(key: string, recId?: number): boolean {
+    if (!recId) {
+      this.inner.tombstone(key);
+      return true;
+    }
+    return this.inner.tombstone(key, recId) !== false;
   }
 
   scan(): ScanEntry[] {

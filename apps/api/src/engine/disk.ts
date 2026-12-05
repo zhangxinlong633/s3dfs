@@ -206,8 +206,8 @@ export function startDisk(kv?: KvIndex): RunningDisk {
     head(key: string, locator: ExtentLocator) {
       return store.head(key, locator);
     },
-    tombstone(key: string) {
-      store.tombstone(key);
+    tombstone(key: string, recId?: number) {
+      return store.tombstone(key, recId);
     },
     beginWrite(key: string) {
       const id = store.writeBegin(key);

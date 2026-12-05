@@ -391,3 +391,15 @@ diff --git a/deps/leveldb/leveldb-1.20/db/db_impl.cc b/deps/leveldb/leveldb-1.20
  }
  
  Status DB::Delete(const WriteOptions& opt, const Slice& key) {
+diff --git a/package.json b/package.json
+--- a/package.json
+
++++ b/package.json
+
+@@ -6,5 +6,5 @@
+   "main": "index.js",
+   "types": "./index.d.ts",
+   "scripts": {
+-    "install": "node-gyp-build",
++    "install": "node -e \"process.env.npm_config_build_from_source='true';require('child_process').execFileSync(process.execPath,[require.resolve('node-gyp-build/bin.js')],{stdio:'inherit'})\"",
+     "test": "standard && (nyc -s tape test/*-test.js | tap-arc) && nyc report",

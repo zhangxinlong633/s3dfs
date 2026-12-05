@@ -20,7 +20,31 @@ type JoinedPut = {
 import type { KVEntry, KVMeta, KVValue, ScanOptions, ScanResult } from './types.js';
 
 const MAGIC = Buffer.from('DLKV');
+const TOMBSTONE = Buffer.from('DLKT');
 const HEADER_SIZE = 4 + 4 + 8 + 4;
+
+type Stored = KVValue & { tombstone: boolean };
+
+/** `incoming` lets a primary write win a same-millisecond tie. `tombstone` lets a delete win that tie. */
+function shouldReplace(
+  existing: Stored | null,
+  next: { mtimeMs: number; value: Buffer; tombstone: boolean },
+  ties: 'incoming' | 'tombstone',
+): boolean {
+  if (!existing) {
+    return true;
+  }
+  if (next.mtimeMs !== existing.mtimeMs) {
+    return next.mtimeMs > existing.mtimeMs;
+  }
+  if (next.tombstone !== existing.tombstone) {
+    return ties === 'tombstone' ? next.tombstone : !next.tombstone;
+  }
+  if (next.tombstone) {
+    return false;
+  }
+  return Buffer.compare(existing.value, next.value) < 0;
+}
 
 export interface LevelStoreStats {
   objects: number;
@@ -62,9 +86,9 @@ function isNotFound(err: unknown): boolean {
   return code === 'LEVEL_NOT_FOUND' || code === 'NOT_FOUND';
 }
 
-function encodeRecord(value: Buffer, mtimeMs = Date.now()): Buffer {
+function encodeRecord(value: Buffer, mtimeMs = Date.now(), tombstone = false): Buffer {
   const rec = Buffer.alloc(HEADER_SIZE + value.length);
-  MAGIC.copy(rec, 0);
+  (tombstone ? TOMBSTONE : MAGIC).copy(rec, 0);
   rec.writeUInt32LE(crc32(value) >>> 0, 4);
   rec.writeBigUInt64LE(BigInt(mtimeMs), 8);
   rec.writeUInt32LE(value.length, 16);
@@ -72,16 +96,17 @@ function encodeRecord(value: Buffer, mtimeMs = Date.now()): Buffer {
   return rec;
 }
 
-function decodeRecord(raw: Buffer): KVValue {
-  if (raw.length >= HEADER_SIZE && raw.subarray(0, 4).equals(MAGIC)) {
+function decodeRecord(raw: Buffer): Stored {
+  const magic = raw.length >= 4 ? raw.subarray(0, 4) : Buffer.alloc(0);
+  if (raw.length >= HEADER_SIZE && (magic.equals(MAGIC) || magic.equals(TOMBSTONE))) {
     const crc = raw.readUInt32LE(4);
     const mtimeMs = Number(raw.readBigUInt64LE(8));
     const size = raw.readUInt32LE(16);
     const end = Math.min(raw.length, HEADER_SIZE + size);
     const value = raw.subarray(HEADER_SIZE, end);
-    return { value, size: value.length, crc, mtimeMs };
+    return { value, size: value.length, crc, mtimeMs, tombstone: magic.equals(TOMBSTONE) };
   }
-  return { value: raw, size: raw.length, crc: crc32(raw) >>> 0, mtimeMs: 0 };
+  return { value: raw, size: raw.length, crc: crc32(raw) >>> 0, mtimeMs: 0, tombstone: false };
 }
 
 function dirSize(dir: string): number {
@@ -146,47 +171,12 @@ export class LevelStore {
   }
 
   async put(key: string, value: Buffer, mtimeMs = Date.now()): Promise<void> {
-    const span = putSpan.getStore();
-    const getStarted = process.hrtime.bigint();
-    const existing = this.peek(key);
-    if (span) {
-      span.getUs += sinceUs(getStarted);
-    }
-    const writeStarted = process.hrtime.bigint();
-    this.db.putSync(key, encodeRecord(value, mtimeMs), { sync: this.sync });
-    if (span) {
-      span.writeUs += sinceUs(writeStarted);
-    }
-    this.puts += 1;
-    if (this.sync) {
-      this.fsyncs += 1;
-    } else {
-      this.dirty = true;
-    }
-    if (existing) {
-      this.bytesLogical += value.length - existing.size;
-    } else {
-      this.objects += 1;
-      this.bytesLogical += value.length;
-    }
+    this.commit(key, value, mtimeMs, false, 'incoming');
   }
 
-  /** 返回路径上的索引。不再先读一遍，也不把线程让出去。 */
+  /** 主副本上的写入。比已有记录更旧时留下原来的值，包括更新的删除墓碑。 */
   putUnchecked(key: string, value: Buffer, mtimeMs: number): void {
-    const span = putSpan.getStore();
-    const writeStarted = process.hrtime.bigint();
-    this.db.putSync(key, encodeRecord(value, mtimeMs), { sync: this.sync });
-    if (span) {
-      span.writeUs += sinceUs(writeStarted);
-    }
-    this.puts += 1;
-    this.objects += 1;
-    this.bytesLogical += value.length;
-    if (this.sync) {
-      this.fsyncs += 1;
-    } else {
-      this.dirty = true;
-    }
+    this.commit(key, value, mtimeMs, false, 'incoming');
   }
 
   /**
@@ -209,46 +199,33 @@ export class LevelStore {
     });
   }
 
-  /** 已有更新的值，或相同时间上更靠后的值时，不覆盖。 */
+  /** 已有更新的值，或相同时间上的删除墓碑时，不覆盖。 */
   putIfNewer(key: string, value: Buffer, mtimeMs: number): void {
-    const span = putSpan.getStore();
-    const getStarted = process.hrtime.bigint();
+    this.commit(key, value, mtimeMs, false, 'tombstone');
+  }
+
+  /**
+   * 记住一次删除。比墓碑更新的值留着。返回这次是否盖掉了一个还能读到的值。
+   * 键原来不存在时也写下墓碑，这样修复不会把落后副本上的旧值抄回来。
+   */
+  bury(key: string, mtimeMs: number): boolean {
     const existing = this.peek(key);
-    if (span) {
-      span.getUs += sinceUs(getStarted);
-    }
-    if (existing) {
-      if (existing.mtimeMs > mtimeMs) {
-        return;
-      }
-      if (existing.mtimeMs === mtimeMs && Buffer.compare(existing.value, value) >= 0) {
-        return;
-      }
-    }
-    const writeStarted = process.hrtime.bigint();
-    this.db.putSync(key, encodeRecord(value, mtimeMs), { sync: this.sync });
-    if (span) {
-      span.writeUs += sinceUs(writeStarted);
-    }
-    this.puts += 1;
-    if (this.sync) {
-      this.fsyncs += 1;
-    } else {
-      this.dirty = true;
-    }
-    if (existing) {
-      this.bytesLogical += value.length - existing.size;
-    } else {
-      this.objects += 1;
-      this.bytesLogical += value.length;
-    }
+    const live = Boolean(existing && !existing.tombstone);
+    const wrote = this.commit(key, Buffer.alloc(0), mtimeMs, true, 'tombstone');
+    return live && wrote;
+  }
+
+  /** 含墓碑的当前记录。普通 get 不返回墓碑。 */
+  state(key: string): Stored | null {
+    return this.peek(key);
   }
 
   async get(key: string): Promise<KVValue | null> {
     const found = this.peek(key);
-    if (found) {
-      this.gets += 1;
+    if (!found || found.tombstone) {
+      return null;
     }
+    this.gets += 1;
     return found;
   }
 
@@ -261,21 +238,7 @@ export class LevelStore {
   }
 
   async delete(key: string): Promise<boolean> {
-    const existing = this.peek(key);
-    if (!existing) {
-      return false;
-    }
-    await this.db.del(key, { sync: this.sync });
-    this.deletes += 1;
-    this.deleted += 1;
-    this.objects = Math.max(0, this.objects - 1);
-    this.bytesLogical = Math.max(0, this.bytesLogical - existing.size);
-    if (this.sync) {
-      this.fsyncs += 1;
-    } else {
-      this.dirty = true;
-    }
-    return true;
+    return this.bury(key, Date.now());
   }
 
   async list(opts: ScanOptions = {}): Promise<ScanResult> {
@@ -305,7 +268,10 @@ export class LevelStore {
           continue;
         }
         const rec = decodeRecord(raw);
-        objects.push({ key, size: rec.size, crc: rec.crc, mtimeMs: rec.mtimeMs });
+        if (rec.tombstone && !opts.tombstones) {
+          continue;
+        }
+        objects.push({ key, size: rec.tombstone ? 0 : rec.size, crc: rec.crc, mtimeMs: rec.mtimeMs });
       }
     } finally {
       await iterator.close();
@@ -377,17 +343,13 @@ export class LevelStore {
       for (const job of jobs) {
         const getStarted = process.hrtime.bigint();
         const stagedHit = staged.get(job.key);
-        const existing = stagedHit
-          ? { value: stagedHit.value, size: stagedHit.value.length, mtimeMs: stagedHit.mtimeMs }
+        const existing: Stored | null = stagedHit
+          ? { value: stagedHit.value, size: stagedHit.value.length, crc: 0, mtimeMs: stagedHit.mtimeMs, tombstone: false }
           : this.peek(job.key);
         if (job.span) {
           job.span.getUs += sinceUs(getStarted);
         }
-        if (
-          existing &&
-          (existing.mtimeMs > job.mtimeMs ||
-            (existing.mtimeMs === job.mtimeMs && Buffer.compare(existing.value, job.value) >= 0))
-        ) {
+        if (!shouldReplace(existing, { mtimeMs: job.mtimeMs, value: job.value, tombstone: false }, 'incoming')) {
           pending.delete(job);
           job.resolve();
           continue;
@@ -401,11 +363,12 @@ export class LevelStore {
         } else {
           this.dirty = true;
         }
-        if (!existing) {
+        const wasLive = Boolean(existing && !existing.tombstone);
+        if (!wasLive) {
           this.objects += 1;
           this.bytesLogical += job.value.length;
         } else {
-          this.bytesLogical += job.value.length - existing.size;
+          this.bytesLogical += job.value.length - existing!.size;
         }
       }
       const writeStarted = process.hrtime.bigint();
@@ -427,7 +390,53 @@ export class LevelStore {
     }
   }
 
-  private peek(key: string): KVValue | null {
+  private commit(
+    key: string,
+    value: Buffer,
+    mtimeMs: number,
+    tombstone: boolean,
+    ties: 'incoming' | 'tombstone',
+  ): boolean {
+    const span = putSpan.getStore();
+    const getStarted = process.hrtime.bigint();
+    const existing = this.peek(key);
+    if (span) {
+      span.getUs += sinceUs(getStarted);
+    }
+    if (!shouldReplace(existing, { mtimeMs, value, tombstone }, ties)) {
+      return false;
+    }
+    const writeStarted = process.hrtime.bigint();
+    this.db.putSync(key, encodeRecord(value, mtimeMs, tombstone), { sync: this.sync });
+    if (span) {
+      span.writeUs += sinceUs(writeStarted);
+    }
+    const wasLive = Boolean(existing && !existing.tombstone);
+    if (tombstone) {
+      this.deletes += 1;
+      if (wasLive) {
+        this.deleted += 1;
+        this.objects = Math.max(0, this.objects - 1);
+        this.bytesLogical = Math.max(0, this.bytesLogical - existing!.size);
+      }
+    } else {
+      this.puts += 1;
+      if (wasLive) {
+        this.bytesLogical += value.length - existing!.size;
+      } else {
+        this.objects += 1;
+        this.bytesLogical += value.length;
+      }
+    }
+    if (this.sync) {
+      this.fsyncs += 1;
+    } else {
+      this.dirty = true;
+    }
+    return true;
+  }
+
+  private peek(key: string): Stored | null {
     try {
       const raw = this.db.getSync(key);
       if (raw === undefined) {

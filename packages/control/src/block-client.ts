@@ -179,15 +179,20 @@ export async function blockStats(address: string): Promise<BlockStats> {
   return (await res.json()) as BlockStats;
 }
 
-export async function blockTombstone(address: string, key: string): Promise<void> {
+/** True when this recId was tombstoned or was already gone. False when a newer record is current. */
+export async function blockTombstone(address: string, key: string, recId?: number): Promise<boolean> {
   const res = await fetchTimed(blockUrl(address, '/_s3dfs/block/delete'), {
     method: 'POST',
     headers: { 'content-type': 'application/json', ...locatorHeaders(key) },
-    body: JSON.stringify({ key }),
+    body: JSON.stringify(recId ? { key, recId } : { key }),
   }, BLOCK_TIMEOUT_MS);
+  if (res.status === 409) {
+    return false;
+  }
   if (!res.ok && res.status !== 404) {
     throw new ControlError('BLOCK_UNAVAILABLE', `block tombstone ${address} ${res.status}`);
   }
+  return true;
 }
 
 export async function blockScan(address: string, timeoutMs = 10 * 60 * 1000): Promise<{ key: string; locator: ExtentLocator }[]> {
