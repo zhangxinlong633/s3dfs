@@ -2,6 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { crc32, parseByteRange, type ObjectValue } from '@s3dfs/control';
 import { AwsChunkError, isAwsChunked, objectBytes, openAwsChunked } from './aws-chunked';
 import { MultipartUploads, S3HttpError, parseCompleteParts } from './multipart';
+import { namespaceName, scopeKey, unscopeKey } from './namespace.js';
 import { grantAllows, type IamDirectory, type IamGrant } from './iam';
 import {
   accountAllowsBucket,
@@ -445,7 +446,15 @@ export async function handleS3(
 ): Promise<S3Response> {
   try {
     const auth = await authenticate(req, options);
-    const { bucket, key } = resolveTarget(req, options.domain);
+    const resolved = resolveTarget(req, options.domain);
+    let namespace = '';
+    try {
+      namespace = namespaceName(header(req.headers, 'x-s3dfs-namespace'));
+    } catch (err) {
+      throw new S3HttpError(400, 'InvalidArgument', err instanceof Error ? err.message : 'namespace');
+    }
+    const bucket = resolved.bucket;
+    const key = resolved.key === undefined ? undefined : scopeKey(namespace, resolved.key);
     if (auth.account && bucket && !accountAllowsBucket(auth.account, bucket)) {
       throw new S3HttpError(403, 'AccessDenied', 'The access key is not allowed to use this bucket');
     }
@@ -472,7 +481,7 @@ export async function handleS3(
     }
     const response =
       key === undefined
-        ? await handleBucket(method, bucket, req, backend, uploads, options)
+        ? await handleBucket(method, bucket, req, backend, uploads, options, namespace)
         : await handleObject(method, bucket, key, req, backend, uploads, options);
     if (!options.config) {
       return response;
@@ -500,6 +509,7 @@ async function handleBucket(
   backend: S3Backend,
   uploads: MultipartUploads,
   options: S3Options,
+  namespace = '',
 ): Promise<S3Response> {
   const configStore = options.config;
   if (req.query.has('tagging') && configStore) {
@@ -867,7 +877,13 @@ async function handleBucket(
     const startAfter = req.query.get('start-after') ?? req.query.get('continuation-token') ?? undefined;
     const maxKeys = Number(req.query.get('max-keys') ?? 1000);
     const delimiter = req.query.get('delimiter') ?? '';
-    const listed = await backend.list(bucket, prefix, startAfter, maxKeys, delimiter);
+    const listed = await backend.list(
+      bucket,
+      scopeKey(namespace, prefix),
+      startAfter ? scopeKey(namespace, startAfter) : undefined,
+      maxKeys,
+      delimiter,
+    );
     return xml(
       200,
       listObjectsXml({
@@ -875,10 +891,10 @@ async function handleBucket(
         prefix,
         maxKeys,
         truncated: listed.truncated,
-        objects: listed.objects,
+        objects: listed.objects.map((object) => ({ ...object, key: unscopeKey(namespace, object.key) })),
         delimiter,
-        prefixes: listed.prefixes,
-        nextToken: listed.nextToken,
+        prefixes: listed.prefixes.map((item) => unscopeKey(namespace, item)),
+        nextToken: listed.nextToken ? unscopeKey(namespace, listed.nextToken) : undefined,
       }),
     );
   }
