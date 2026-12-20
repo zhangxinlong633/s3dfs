@@ -55,6 +55,8 @@ export async function openLocalShards(opts: {
 
 export class ReplicaStoreSet {
   private readonly stores = new Map<string, LevelStore>();
+  /** 同一个副本库并发打开时共用一次 open，第二次打开会撞上 LevelDB 的文件锁。 */
+  private readonly opening = new Map<string, Promise<LevelStore>>();
 
   constructor(
     private readonly dataDir: string,
@@ -66,11 +68,20 @@ export class ReplicaStoreSet {
     if (existing) {
       return existing;
     }
+    const pending = this.opening.get(ownerVnodeId);
+    if (pending) {
+      return pending;
+    }
     const dir = replicaDataDir(this.dataDir, ownerVnodeId);
     fs.mkdirSync(dir, { recursive: true });
-    const store = await LevelStore.open(dir, { sync: this.sync });
-    this.stores.set(ownerVnodeId, store);
-    return store;
+    const opening = LevelStore.open(dir, { sync: this.sync })
+      .then((store) => {
+        this.stores.set(ownerVnodeId, store);
+        return store;
+      })
+      .finally(() => this.opening.delete(ownerVnodeId));
+    this.opening.set(ownerVnodeId, opening);
+    return opening;
   }
 
   async get(ownerVnodeId: string): Promise<LevelStore | undefined> {

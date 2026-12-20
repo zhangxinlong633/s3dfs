@@ -98,7 +98,16 @@ class PeerConn {
   }
 
   async call(header: Omit<FrameHeader, 'id'>, payload: Buffer | undefined, timeoutMs: number): Promise<{ json: unknown; payload: Buffer }> {
-    await this.ensure();
+    try {
+      await this.ensure();
+    } catch (err) {
+      // 连不上对端和对端没回应是一回事，调用方据此走主副本不在时的路径。
+      if (err instanceof DLevelDBError) {
+        throw err;
+      }
+      const message = err instanceof Error ? err.message : String(err);
+      throw new DLevelDBError('PRIMARY_UNAVAILABLE', `link ${header.op} @ ${this.host}:${this.port}: ${message}`);
+    }
     const id = this.nextId++;
     const frame = encodeFrame({ ...header, id }, payload ?? Buffer.alloc(0));
     const pending = new Promise<{ json: unknown; payload: Buffer }>((resolve, reject) => {

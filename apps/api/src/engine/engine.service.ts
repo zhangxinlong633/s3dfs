@@ -66,6 +66,8 @@ export class EngineService implements OnModuleInit, OnModuleDestroy {
   private repairTimer: ReturnType<typeof setInterval> | undefined;
   private scaleTimer: ReturnType<typeof setInterval> | undefined;
   private repairing = false;
+  /** 上一轮健康检查时能写的块节点数。变多了说明有机器加入，补齐机器少时写下的对象。 */
+  private liveBlocks = -1;
   private scaling = false;
   private inflight = 0;
   private putLatency: number[] = [];
@@ -117,11 +119,13 @@ export class EngineService implements OnModuleInit, OnModuleDestroy {
       this.startStages();
     }
     await this.registry.checkAll();
+    this.liveBlocks = this.registry.live().length;
     const interval = Number(process.env.S3DFS_HEALTH_INTERVAL_MS ?? 5000);
     this.timer = setInterval(() => {
       void this.registry
         .checkAll()
         .then(async () => {
+          this.repairOnGrowth();
           const returned = await this.cluster.admitReturns();
           if (returned.length > 0) {
             await postAlerts(
@@ -158,6 +162,39 @@ export class EngineService implements OnModuleInit, OnModuleDestroy {
       }, scaleEvery);
       this.scaleTimer.unref();
     }
+  }
+
+  /**
+   * 在线块节点变多时跑一整轮修复，不等定时修复：机器少时写下的对象只有一两份，
+   * 原来那台一停就读不到。S3DFS_REPAIR_ON_JOIN=0 关掉。
+   */
+  private repairOnGrowth(): void {
+    const live = this.registry.live().length;
+    const grew = this.liveBlocks >= 0 && live > this.liveBlocks;
+    this.liveBlocks = live;
+    if (!grew || this.repairing || process.env.S3DFS_REPAIR_ON_JOIN === '0') {
+      return;
+    }
+    this.repairing = true;
+    void (async () => {
+      const batch = 200;
+      let repaired = 0;
+      try {
+        for (let pass = 0; pass < 10_000; pass++) {
+          const report = await this.cluster.repair({ maxObjects: batch });
+          this.lastRepair = report;
+          repaired += report.repaired;
+          if (report.scanned < batch) {
+            break;
+          }
+        }
+        console.log(`s3dfs: block nodes grew to ${live}, repaired ${repaired} objects`);
+      } catch (err) {
+        console.error(`s3dfs: repair after join failed: ${err instanceof Error ? err.message : String(err)}`);
+      } finally {
+        this.repairing = false;
+      }
+    })();
   }
 
   /** 网络线程收完就交给块线程。索引写完后，响应回到网络线程。另外两份副本在响应之后。 */

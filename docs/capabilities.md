@@ -79,7 +79,8 @@
 | `S3DFS_WRITE_QUORUM` | 当次副本数的多数 | 至少成功几份才写索引 |
 | `S3DFS_MAX_OBJECT_BYTES` | `1073741824` | 单个 Put 或分片上限。`0` 为不限制 |
 | `S3DFS_HEALTH_INTERVAL_MS` | `5000` | block 健康检查间隔 |
-| `S3DFS_REPAIR_INTERVAL_MS` | `30000` | 副本补齐间隔。`0` 关闭定时任务，仍可手动触发 |
+| `S3DFS_REPAIR_INTERVAL_MS` | `3600000` | 副本补齐间隔。`0` 关闭定时任务，仍可手动触发 |
+| `S3DFS_REPAIR_ON_JOIN` | 开启 | 健康检查发现在线块节点变多时，马上跑一整轮补齐，不等定时任务。`0` 关闭 |
 
 ### block 节点
 
