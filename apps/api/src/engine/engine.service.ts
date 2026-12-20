@@ -17,6 +17,7 @@ import {
   type KvIndex,
   type MaintenanceLeave,
   type RepairReport,
+  peerFetch,
 } from '@s3dfs/control';
 import { IndexConfigStore, IndexUploadStore } from '../s3/index-store';
 import { MultipartUploads } from '../s3/multipart';
@@ -345,7 +346,7 @@ export class EngineService implements OnModuleInit, OnModuleDestroy {
       const missing: string[] = [];
       for (const url of this.kv.endpoints) {
         try {
-          const res = await fetch(`${url}/_dleveldb/cluster`, { signal: AbortSignal.timeout(2000) });
+          const res = await peerFetch(`${url}/_dleveldb/cluster`, { signal: AbortSignal.timeout(2000) });
           if (!res.ok) {
             missing.push(url);
           }
@@ -801,7 +802,7 @@ export class EngineService implements OnModuleInit, OnModuleDestroy {
       for (const key of keys) {
         let first: string | undefined;
         for (const url of urls) {
-          const res = await fetch(`${url}/_dleveldb/kv/get?key=${encodeURIComponent(key)}`);
+          const res = await peerFetch(`${url}/_dleveldb/kv/get?key=${encodeURIComponent(key)}`);
           if (!res.ok) {
             return false;
           }

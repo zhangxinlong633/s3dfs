@@ -102,7 +102,7 @@ export class DLevelDB {
       localVnodes: shards.map((s) => s.info),
       successorListLen: Math.max(4, config.replicas),
     });
-    const transport = new LinkTransport(config.advertiseAddr, config.rpcTimeoutMs);
+    const transport = new LinkTransport(config.advertiseAddr, config.rpcTimeoutMs, config.tls);
     ring.setTransport(transport);
     const replicas = new ReplicaStoreSet(path.resolve(config.dataDir), sync);
     const db = new DLevelDB(config, shards, usesLegacyLayout, replicas, ring, transport);

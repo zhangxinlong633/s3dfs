@@ -1,3 +1,4 @@
+import { peerFetch } from './tls.js';
 import { ControlError } from './types.js';
 
 export interface KvEntry {
@@ -35,7 +36,7 @@ export class IndexClient implements KvIndex {
 
   constructor(
     private readonly urls: string[],
-    private readonly fetchImpl: typeof fetch = fetch,
+    private readonly fetchImpl: typeof fetch = peerFetch as typeof fetch,
   ) {
     if (urls.length === 0) {
       throw new ControlError('INDEX_UNAVAILABLE', 'S3DFS_INDEX_URLS is empty');

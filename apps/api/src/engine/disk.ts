@@ -1,6 +1,8 @@
 import { accessSync, constants, statfsSync } from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
-import { BACK_PREFIX, IndexClient, nodeKey, parseIndexUrls, writeLayoutFile, type BlockNodeInfo, type BlockState, type DiskState, type ExtentLocator, type KvIndex, type LocalDisk, type ObjectValue } from '@s3dfs/control';
+import tls from 'node:tls';
+import { BACK_PREFIX, IndexClient, nodeKey, parseIndexUrls, s3dfsTls, tlsServerOptions, writeLayoutFile, type BlockNodeInfo, type BlockState, type DiskState, type ExtentLocator, type KvIndex, type LocalDisk, type ObjectValue } from '@s3dfs/control';
 import { Store, type PutMeta, type StageJob, type StoreStats } from '@s3dfs/engine';
 
 export interface RunningDisk {
@@ -179,7 +181,9 @@ export function startDisk(kv?: KvIndex): RunningDisk {
         })()
       : null;
 
-  const boundPort = store.serve(host, port, (req) => {
+  // 原生的块口不会 TLS：开了 TLS 时它只听本机回环上的临时端口，对外端口由这里校验证书后转进去。
+  const peerTls = s3dfsTls();
+  const boundPort = store.serve(peerTls ? '127.0.0.1' : host, peerTls ? 0 : port, (req) => {
     try {
       return handle(req);
     } catch (err) {
@@ -187,8 +191,25 @@ export function startDisk(kv?: KvIndex): RunningDisk {
       return { status: 500, body: JSON.stringify({ error: message }), headers: { 'content-type': 'application/json; charset=utf-8' } };
     }
   });
+  let front: tls.Server | null = null;
+  if (peerTls) {
+    front = tls.createServer(tlsServerOptions(peerTls), (socket) => {
+      const inner = net.connect({ host: '127.0.0.1', port: boundPort });
+      socket.pipe(inner).pipe(socket);
+      const close = () => {
+        socket.destroy();
+        inner.destroy();
+      };
+      socket.on('error', close);
+      inner.on('error', close);
+    });
+    front.on('tlsClientError', () => undefined);
+    front.listen(port, host);
+  }
   blockState = 'serving';
-  console.log(`s3dfs disk ${nodeId} in this process on ${host}:${boundPort} (advertise ${advertise}, data ${dataDir})`);
+  console.log(
+    `s3dfs disk ${nodeId} in this process on ${host}:${peerTls ? port : boundPort}${peerTls ? ` (mTLS, native on 127.0.0.1:${boundPort})` : ''} (advertise ${advertise}, data ${dataDir})`,
+  );
   void announce(true);
 
   const local: LocalDisk = {
@@ -255,6 +276,7 @@ export function startDisk(kv?: KvIndex): RunningDisk {
       if (compactTimer) {
         clearInterval(compactTimer);
       }
+      front?.close();
       store.sync();
       store.close();
     },

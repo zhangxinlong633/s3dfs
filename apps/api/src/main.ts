@@ -2,6 +2,7 @@ import 'reflect-metadata';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import { NestFactory } from '@nestjs/core';
 import { AppModule } from './app.module';
+import { s3dfsTls, tlsServerOptions } from '@s3dfs/control';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { assertProductionAuth } from './s3/auth-gate';
 import { openRequestBody } from './s3/body-stream';
@@ -16,8 +17,15 @@ async function bootstrap() {
     console.error(err instanceof Error ? err.message : String(err));
     process.exit(1);
   }
+  const tls = s3dfsTls();
+  if (tls && process.env.S3DFS_STAGES === '1') {
+    console.error('S3DFS_STAGES 的原生 S3 口不支持 TLS，开了 S3DFS_TLS_* 时不要开 S3DFS_STAGES');
+    process.exit(1);
+  }
+  // 开了 TLS：S3 口只收持本集群 CA 所签证书的连接。
   const app = await NestFactory.create<NestExpressApplication>(AppModule, {
     bodyParser: false,
+    ...(tls ? { httpsOptions: tlsServerOptions(tls) } : {}),
   });
 
   app.enableCors({ origin: true });

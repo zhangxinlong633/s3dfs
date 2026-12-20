@@ -1,5 +1,6 @@
 import type { BlockHealth, BlockStats, CompressType, ExtentLocator, ObjectValue } from './types.js';
 import { ControlError, extentFromLocator } from './types.js';
+import { peerFetch, peerScheme } from './tls.js';
 
 export interface BlockPutMeta {
   compressType?: CompressType;
@@ -8,7 +9,7 @@ export interface BlockPutMeta {
 }
 
 function blockUrl(address: string, path: string): string {
-  const base = address.startsWith('http://') || address.startsWith('https://') ? address : `http://${address}`;
+  const base = address.startsWith('http://') || address.startsWith('https://') ? address : `${peerScheme()}://${address}`;
   return `${base}${path}`;
 }
 
@@ -18,7 +19,7 @@ async function fetchTimed(url: string, init: RequestInit | undefined, timeoutMs:
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), timeoutMs);
   try {
-    return await fetch(url, { ...init, signal: ac.signal });
+    return await peerFetch(url, { ...init, signal: ac.signal });
   } catch (err) {
     if (ac.signal.aborted) {
       throw new ControlError('BLOCK_UNAVAILABLE', `block timed out ${url}`);
@@ -43,7 +44,7 @@ export async function blockHealth(address: string, timeoutMs = 2000): Promise<Bl
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), timeoutMs);
   try {
-    const res = await fetch(blockUrl(address, '/health'), { signal: ac.signal });
+    const res = await peerFetch(blockUrl(address, '/health'), { signal: ac.signal });
     if (!res.ok) {
       return null;
     }

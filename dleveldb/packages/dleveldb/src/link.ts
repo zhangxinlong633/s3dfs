@@ -1,4 +1,6 @@
 import net from 'node:net';
+import tls from 'node:tls';
+import { serverOptions, type TlsMaterial } from './tls.js';
 import type { DLevelDB } from './kv.js';
 import type { ChordTransport, KVValue, ScanOptions, ScanResult, VnodeInfo } from './types.js';
 import { DLevelDBError, type DLevelDBErrorCode } from './types.js';
@@ -75,6 +77,7 @@ class PeerConn {
     private readonly host: string,
     private readonly port: number,
     private readonly timeoutMs: number,
+    private readonly tls?: TlsMaterial,
   ) {}
 
   close(): void {
@@ -146,7 +149,9 @@ class PeerConn {
 
   private connect(): Promise<void> {
     return new Promise((resolve, reject) => {
-      const socket = net.connect({ host: this.host, port: this.port });
+      const socket = this.tls
+        ? tls.connect({ host: this.host, port: this.port, cert: this.tls.cert, key: this.tls.key, ca: this.tls.ca })
+        : net.connect({ host: this.host, port: this.port });
       socket.setNoDelay(true);
       const fail = (err: Error) => {
         socket.destroy();
@@ -156,7 +161,7 @@ class PeerConn {
         reject(err);
       };
       socket.once('error', fail);
-      socket.once('connect', () => {
+      socket.once(this.tls ? 'secureConnect' : 'connect', () => {
         socket.removeListener('error', fail);
         socket.setTimeout(0);
         this.socket = socket;
@@ -327,7 +332,7 @@ async function dispatch(db: DLevelDB, header: FrameHeader, payload: Buffer): Pro
 
 export function listenLink(db: DLevelDB, address = db.config.advertiseAddr): Promise<net.Server> {
   const { port } = linkAddress(address);
-  const server = net.createServer((socket) => {
+  const onSocket = (socket: net.Socket) => {
     socket.setNoDelay(true);
     let buf = Buffer.alloc(0);
     socket.on('data', (chunk) => {
@@ -358,7 +363,8 @@ export function listenLink(db: DLevelDB, address = db.config.advertiseAddr): Pro
           });
       }
     });
-  });
+  };
+  const server: net.Server = db.config.tls ? tls.createServer(serverOptions(db.config.tls), onSocket) : net.createServer(onSocket);
   return new Promise((resolve, reject) => {
     server.once('error', reject);
     server.listen(port, '0.0.0.0', () => resolve(server));
@@ -372,6 +378,7 @@ export class LinkTransport implements ChordTransport {
   constructor(
     readonly localAddress: string,
     readonly timeoutMs: number,
+    private readonly tls?: TlsMaterial,
   ) {}
 
   close(): void {
@@ -385,7 +392,7 @@ export class LinkTransport implements ChordTransport {
     let conn = this.peers.get(address);
     if (!conn) {
       const { host, port } = linkAddress(address);
-      conn = new PeerConn(host, port, this.timeoutMs);
+      conn = new PeerConn(host, port, this.timeoutMs, this.tls);
       this.peers.set(address, conn);
     }
     return conn;

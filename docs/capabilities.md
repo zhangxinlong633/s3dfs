@@ -97,6 +97,17 @@
 | `S3DFS_COMPACT_DEAD_RATIO` | `0.2` | 自动合并的空洞比例 |
 | `S3DFS_INDEX_URLS` | 未设置 | 设置后向索引注册 `$node/{nodeId}` |
 
+### 双向 TLS
+
+| 变量 | 默认 | 含义 |
+| --- | --- | --- |
+| `S3DFS_TLS_CERT` / `S3DFS_TLS_KEY` / `S3DFS_TLS_CA` | 未设置 | 三个 PEM 文件路径，要一起配。配了以后 S3 API 口和块节点口都换成 HTTPS，只收持 `S3DFS_TLS_CA` 所签证书的连接；本进程访问块节点和索引也走 `https://` 并带上本机证书 |
+
+- 块节点的原生服务改为只监听 `127.0.0.1` 的临时端口，前面由 Node 的 `tls.createServer` 在 `S3DFS_BLOCK_PORT` 上接住连接、校验证书后转进去。
+- `S3DFS_STAGES=1`（分阶段部署）暂不支持 TLS，两者同时设置时进程直接退出。
+- 索引进程是 dleveldb，用它自己的 `DLEVELDB_TLS_*` 开 TLS。s3dfs 和索引要一起开。
+- s3dfs 只读证书文件，不签证、不轮换；换证书要重启。
+
 索引进程的端口、目录和副本数见 dleveldb 的 `DLEVELDB_*`。本仓库 `pnpm dev:index` 默认把索引开在 `127.0.0.1:9800`，数据目录是 `s3dfs/data/index`。
 
 ## 6. 列举约定

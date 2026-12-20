@@ -1,3 +1,4 @@
+export { peerFetch, peerScheme, s3dfsTls, tlsServerOptions, type TlsMaterial } from './tls.js';
 export { IndexClient, type KvIndex, type KvEntry, type KvValue, type ScanResult } from './kv-client.js';
 export { DirectIndex } from './direct-index.js';
 export {

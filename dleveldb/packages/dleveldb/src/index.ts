@@ -23,6 +23,7 @@ export { dispatchRpc, createDLevelDBServer, listenDLevelDB, rpcSuffix } from './
 export type { BufferedRequest } from './server.js';
 export { HttpTransport } from './rpc.js';
 export { LinkTransport, listenLink, linkAddress } from './link.js';
+export { loadTls, serverOptions, type TlsMaterial } from './tls.js';
 export { legacyLayoutExists, shouldUseLegacyLayout, shardDataDir, replicaDataDir } from './shards.js';
 export { isLevelDbDir, LevelStore, putSpan } from './store.js';
 export type { PutSpan } from './store.js';

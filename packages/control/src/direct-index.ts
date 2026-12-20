@@ -6,7 +6,8 @@ export class DirectIndex {
   constructor(private readonly db: DLevelDB) {}
 
   get endpoints(): string[] {
-    return [`http://${this.db.config.advertiseAddr}`, ...this.db.config.peers.map((peer) => `http://${peer}`)];
+    const scheme = this.db.config.tls ? 'https' : 'http';
+    return [`${scheme}://${this.db.config.advertiseAddr}`, ...this.db.config.peers.map((peer) => `${scheme}://${peer}`)];
   }
 
   async put(key: string, value: Buffer): Promise<void> {

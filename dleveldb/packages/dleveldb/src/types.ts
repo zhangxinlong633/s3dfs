@@ -56,6 +56,8 @@ export interface DLevelDBConfig {
   fsyncOnFlush?: boolean;
   stabilizeIntervalMs: number;
   rpcTimeoutMs: number;
+  /** 配了就走双向 TLS（DLEVELDB_TLS_CERT / _KEY / _CA），HTTP 口和节点之间的长连接都是。 */
+  tls?: import('./tls.js').TlsMaterial;
 }
 
 export type DLevelDBErrorCode =
