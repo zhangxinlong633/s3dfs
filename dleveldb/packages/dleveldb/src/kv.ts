@@ -5,7 +5,7 @@ import { hashKey } from './hash.js';
 import { LinkTransport } from './link.js';
 import { mergeScan } from './rpc.js';
 import { openLocalShards, ReplicaStoreSet, sumStats, type LocalShard } from './shards.js';
-import { putSpan } from './store.js';
+import { nextMtime, putSpan } from './store.js';
 import type {
   DLevelDBConfig,
   DLevelDBStats,
@@ -156,9 +156,9 @@ export class DLevelDB {
     if (span) {
       span.local += 1;
     }
-    const mtimeMs = Date.now();
     const prefs = this.prefs(key);
     const owner = prefs[0];
+    const mtimeMs = this.nextWriteTime(key, owner);
     this.writeUnchecked(key, value, mtimeMs, owner);
     const ownerId = owner?.id ?? this.shards[0]?.info.id;
     if (!ownerId) {
@@ -173,9 +173,9 @@ export class DLevelDB {
     if (span) {
       span.local += 1;
     }
-    const mtimeMs = Date.now();
     const prefs = this.prefs(key);
     const owner = prefs[0];
+    const mtimeMs = this.nextWriteTime(key, owner);
     await this.writeLocal(key, value, mtimeMs, owner);
     const ownerId = owner?.id ?? this.shards[0]?.info.id;
     if (!ownerId) {
@@ -493,7 +493,7 @@ export class DLevelDB {
       throw new DLevelDBError('NOT_PRIMARY', `this node is not primary for ${key}`);
     }
     const shard = this.shardById.get(primary.id)!;
-    const mtimeMs = Date.now();
+    const mtimeMs = this.nextWriteTime(key, primary);
     const deleted = shard.store.bury(key, mtimeMs);
     for (const other of this.shards) {
       if (other.info.id !== primary.id) {
@@ -538,7 +538,7 @@ export class DLevelDB {
     if (!owner) {
       throw new DLevelDBError('PRIMARY_UNAVAILABLE', 'empty preference list');
     }
-    const mtimeMs = Date.now();
+    const mtimeMs = nextMtime((await this.localAnyState(key))?.mtimeMs);
     await this.replicateDelete(coordinator, owner, key, mtimeMs);
     const rest = live.slice(1).map((vnode) => () => this.replicateDelete(vnode, owner, key, mtimeMs));
     await this.copiesUntil(rest, this.writeQuorum() - 1);
@@ -734,6 +734,21 @@ export class DLevelDB {
     }
     const store = await this.replicas.open(ownerId);
     store.bury(key, mtimeMs);
+  }
+
+  /** 本机主分片和副本里这条 key 的最新时间，再加一档。 */
+  private nextWriteTime(key: string, owner: VnodeInfo | undefined): number {
+    let latest: number | undefined;
+    if (owner && this.shardById.has(owner.id)) {
+      latest = this.shardById.get(owner.id)!.store.state(key)?.mtimeMs;
+    }
+    for (const shard of this.shards) {
+      const seen = shard.store.state(key)?.mtimeMs;
+      if (seen !== undefined && (latest === undefined || seen > latest)) {
+        latest = seen;
+      }
+    }
+    return nextMtime(latest);
   }
 
   private prefs(key: string): VnodeInfo[] {

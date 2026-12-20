@@ -1239,6 +1239,25 @@ export class ObjectCluster {
     return report;
   }
 
+  /**
+   * 先写下新的位置，再删掉多出来的旧位置。
+   * 不能先删再写：索引在同一毫秒里会让墓碑盖住刚写上的位置，对象就读不到了。
+   */
+  private async writeLocators(objectKey: string, previous: ObjectLocator[], keep: ObjectLocator[]): Promise<void> {
+    for (let i = 0; i < keep.length; i++) {
+      keep[i]!.replica = i;
+      keep[i]!.replicaCount = keep.length;
+      await this.kv.put(locatorKey(objectKey, i), Buffer.from(JSON.stringify(keep[i])));
+    }
+    const kept = new Set(keep.map((_, i) => locatorKey(objectKey, i)));
+    for (const loc of previous) {
+      const key = locatorKey(objectKey, loc.replica);
+      if (!kept.has(key)) {
+        await this.kv.delete(key);
+      }
+    }
+  }
+
   private async repairObject(objectKey: string, paused: Set<string>): Promise<'alreadyOk' | 'repaired' | 'skipped' | 'failed' | 'lost'> {
     const parts = splitObjectKey(objectKey);
     if (!parts) {
@@ -1338,14 +1357,7 @@ export class ObjectCluster {
       }
     }
     const keep = [...liveLocs, ...accepted];
-    for (const loc of locs) {
-      await this.kv.delete(locatorKey(objectKey, loc.replica));
-    }
-    for (let i = 0; i < keep.length; i++) {
-      keep[i]!.replica = i;
-      keep[i]!.replicaCount = keep.length;
-      await this.kv.put(locatorKey(objectKey, i), Buffer.from(JSON.stringify(keep[i])));
-    }
+    await this.writeLocators(objectKey, locs, keep);
     for (const loc of locs) {
       if (keep.some((item) => item.nodeId === loc.nodeId && item.recId === loc.recId)) {
         continue;
@@ -1622,10 +1634,7 @@ export class ObjectCluster {
     if (!(await this.readableLocator(objectKey, [candidate]))) {
       return 'drop';
     }
-    for (const loc of locs) {
-      await this.kv.delete(locatorKey(objectKey, loc.replica));
-    }
-    await this.kv.put(objectKey, Buffer.from(JSON.stringify(candidate)));
+    await this.writeLocators(objectKey, locs, [candidate]);
     await this.clearLost(objectKey);
     return 'keep';
   }
@@ -2040,13 +2049,9 @@ export class ObjectCluster {
           mtimeMs: ev.mtimeMs,
         };
         const retired = locs[locs.length - 1]!;
-        await this.kv.delete(locatorKey(obj.key, retired.replica));
         const keep = locs.slice(0, -1);
         keep.push(fresh);
-        for (let i = 0; i < keep.length; i++) {
-          keep[i] = { ...keep[i]!, replica: i, replicaCount: keep.length };
-          await this.kv.put(locatorKey(obj.key, i), Buffer.from(JSON.stringify(keep[i])));
-        }
+        await this.writeLocators(obj.key, locs, keep);
         await this.releaseOrQueue(retired, obj.key);
         moved++;
         bytes += got.value.length;

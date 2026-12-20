@@ -25,6 +25,14 @@ const HEADER_SIZE = 4 + 4 + 8 + 4;
 
 type Stored = KVValue & { tombstone: boolean };
 
+/** 至少比已有 mtime 大 1。同一毫秒里先删再写时，新值才能盖过墓碑。 */
+export function nextMtime(existingMs: number | undefined, now = Date.now()): number {
+  if (existingMs === undefined || !Number.isFinite(existingMs)) {
+    return now;
+  }
+  return Math.max(now, existingMs + 1);
+}
+
 /** `incoming` lets a primary write win a same-millisecond tie. `tombstone` lets a delete win that tie. */
 function shouldReplace(
   existing: Stored | null,

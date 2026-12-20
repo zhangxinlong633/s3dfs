@@ -25,7 +25,7 @@ export { HttpTransport } from './rpc.js';
 export { LinkTransport, listenLink, linkAddress } from './link.js';
 export { loadTls, serverOptions, type TlsMaterial } from './tls.js';
 export { legacyLayoutExists, shouldUseLegacyLayout, shardDataDir, replicaDataDir } from './shards.js';
-export { isLevelDbDir, LevelStore, putSpan } from './store.js';
+export { isLevelDbDir, LevelStore, nextMtime, putSpan } from './store.js';
 export type { PutSpan } from './store.js';
 export { DLevelDBError } from './types.js';
 export type {
