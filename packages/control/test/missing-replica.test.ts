@@ -249,6 +249,30 @@ describe('index entries whose block copies are gone', () => {
     }
   });
 
+  test('a get that races a delete returns nothing and does not mark the key lost', async () => {
+    const box = open();
+    try {
+      await box.cluster.put('stardust', 'idempotency/k1', Buffer.from('job'));
+      const primary = box.kv.map.get('stardust/idempotency/k1')!;
+      const replica = box.kv.map.get('stardust/idempotency/k1:1')!;
+      await box.cluster.delete('stardust', 'idempotency/k1');
+      const original = box.kv.get.bind(box.kv);
+      let left = 2;
+      box.kv.get = async (indexKey: string) => {
+        if (left > 0 && (indexKey === 'stardust/idempotency/k1' || indexKey === 'stardust/idempotency/k1:1')) {
+          left -= 1;
+          const value = indexKey.endsWith(':1') ? replica : primary;
+          return { key: indexKey, value, size: value.length, crc: 0, mtimeMs: 1 };
+        }
+        return original(indexKey);
+      };
+      expect(await box.cluster.get('stardust', 'idempotency/k1')).toBeNull();
+      expect(await box.cluster.lostKeys()).toEqual([]);
+    } finally {
+      box.restore();
+    }
+  });
+
   test('a lost marker goes away once the key is written again', async () => {
     const box = open();
     try {
