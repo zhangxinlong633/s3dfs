@@ -194,6 +194,93 @@ describe('index entries whose block copies are gone', () => {
     }
   });
 
+  /** 先写 old 再写 new，之后头几次读索引仍返回 old 的位置，模拟读位置和查块之间被覆盖。 */
+  async function staleAfterOverwrite(box: ReturnType<typeof open>, key: string, reads: number) {
+    await box.cluster.put('stardust', key, Buffer.from('old'));
+    const primary = box.kv.map.get(`stardust/${key}`)!;
+    const replica = box.kv.map.get(`stardust/${key}:1`)!;
+    await box.cluster.put('stardust', key, Buffer.from('new'));
+    const original = box.kv.get.bind(box.kv);
+    let left = reads;
+    box.kv.get = async (indexKey: string) => {
+      if (left > 0 && (indexKey === `stardust/${key}` || indexKey === `stardust/${key}:1`)) {
+        left -= 1;
+        const value = indexKey.endsWith(':1') ? replica : primary;
+        return { key: indexKey, value, size: value.length, crc: 0, mtimeMs: 1 };
+      }
+      return original(indexKey);
+    };
+  }
+
+  test('a get that races an overwrite returns the new value and does not mark the key lost', async () => {
+    const box = open();
+    try {
+      await staleAfterOverwrite(box, 'meta/job-catalog.json', 2);
+      expect((await box.cluster.get('stardust', 'meta/job-catalog.json'))?.value.toString('utf8')).toBe('new');
+      expect(await box.cluster.lostKeys()).toEqual([]);
+      expect(await box.cluster.syncLost()).toBe(0);
+    } finally {
+      box.restore();
+    }
+  });
+
+  test('a list that races an overwrite keeps the key and does not mark it lost', async () => {
+    const box = open();
+    try {
+      await staleAfterOverwrite(box, 'meta/job-catalog.json', 2);
+      expect((await box.cluster.list('stardust', 'meta/')).objects.map((obj) => obj.key)).toEqual(['meta/job-catalog.json']);
+      expect(await box.cluster.lostKeys()).toEqual([]);
+      expect((await box.cluster.get('stardust', 'meta/job-catalog.json'))?.value.toString('utf8')).toBe('new');
+    } finally {
+      box.restore();
+    }
+  });
+
+  test('a repair that races an overwrite does not mark the key lost', async () => {
+    const box = open();
+    try {
+      await staleAfterOverwrite(box, 'meta/job-catalog.json', 2);
+      const report = await box.cluster.repair();
+      expect(report.lost).toBe(0);
+      expect(await box.cluster.lostKeys()).toEqual([]);
+      expect((await box.cluster.get('stardust', 'meta/job-catalog.json'))?.value.toString('utf8')).toBe('new');
+    } finally {
+      box.restore();
+    }
+  });
+
+  test('a lost marker goes away once the key is written again', async () => {
+    const box = open();
+    try {
+      await box.cluster.put('stardust', 'files/a.txt', Buffer.from('one'));
+      box.bodies.clear();
+      box.liveRec.clear();
+      expect(await box.cluster.get('stardust', 'files/a.txt')).toBeNull();
+      expect(await box.cluster.lostKeys()).toEqual(['stardust/files/a.txt']);
+      await box.cluster.put('stardust', 'files/a.txt', Buffer.from('two'));
+      expect(await box.cluster.lostKeys()).toEqual([]);
+      expect(await box.cluster.syncLost()).toBe(0);
+    } finally {
+      box.restore();
+    }
+  });
+
+  test('deleting a lost key clears its marker', async () => {
+    const box = open();
+    try {
+      await box.cluster.put('stardust', 'files/a.txt', Buffer.from('one'));
+      box.bodies.clear();
+      box.liveRec.clear();
+      expect(await box.cluster.get('stardust', 'files/a.txt')).toBeNull();
+      expect(await box.cluster.syncLost()).toBe(1);
+      await box.cluster.delete('stardust', 'files/a.txt');
+      expect(await box.cluster.lostKeys()).toEqual([]);
+      expect(await box.cluster.syncLost()).toBe(0);
+    } finally {
+      box.restore();
+    }
+  });
+
   test('a block that is down is still listed, and get stays unavailable', async () => {
     const box = open();
     try {

@@ -218,6 +218,19 @@ function endpoint(address: string): string {
   return raw;
 }
 
+type LocatorId = Pick<ObjectLocator, 'replica' | 'nodeId' | 'recId'>;
+
+function sameLocators(current: LocatorId[], seen: LocatorId[]): boolean {
+  if (current.length !== seen.length) {
+    return false;
+  }
+  const byReplica = new Map(current.map((loc) => [loc.replica, loc]));
+  return seen.every((loc) => {
+    const now = byReplica.get(loc.replica);
+    return now !== undefined && now.nodeId === loc.nodeId && now.recId === loc.recId;
+  });
+}
+
 export class ObjectCluster {
   private readonly compressType: CompressType;
 
@@ -428,18 +441,8 @@ export class ObjectCluster {
 
   /** Count lost keys in the index. A new process starts at 0 until this runs. */
   async syncLost(): Promise<number> {
-    let count = 0;
-    let startAfter: string | undefined;
-    for (;;) {
-      const listed = await this.kv.scan({ prefix: LOST_PREFIX, startAfter, maxKeys: 1000 });
-      count += listed.objects.length;
-      if (!listed.truncated || listed.objects.length === 0) {
-        break;
-      }
-      startAfter = listed.objects[listed.objects.length - 1]!.key;
-    }
-    this.lostTotal = count;
-    return count;
+    this.lostTotal = (await this.lostKeys()).length;
+    return this.lostTotal;
   }
 
   zoneDisks(): { zone: string; writableBytes: number; uneven: boolean }[] {
@@ -812,7 +815,7 @@ export class ObjectCluster {
     return [...locs].sort((a, b) => rank(a.nodeId) - rank(b.nodeId) || a.replica - b.replica);
   }
 
-  async get(bucket: string, key: string): Promise<ObjectValue | null> {
+  async get(bucket: string, key: string, attempt = 0): Promise<ObjectValue | null> {
     const objectKey = this.objectKey(bucket, key);
     const locs = this.prefer(await this.locators(objectKey));
     let last: unknown;
@@ -844,7 +847,9 @@ export class ObjectCluster {
     }
     if (locs.length > 0) {
       if (!last && !this.blockStarting(locs)) {
-        await this.forgetMissing(objectKey, locs);
+        if ((await this.forgetMissing(objectKey, locs)) === 'changed' && attempt < 3) {
+          return this.get(bucket, key, attempt + 1);
+        }
         return null;
       }
       const why = last ? String(last) : 'every copy is missing on its block';
@@ -858,6 +863,7 @@ export class ObjectCluster {
     key: string,
     start: number,
     end: number,
+    attempt = 0,
   ): Promise<(ObjectValue & { totalSize: number }) | null> {
     const objectKey = this.objectKey(bucket, key);
     const locs = this.prefer(await this.locators(objectKey));
@@ -889,7 +895,9 @@ export class ObjectCluster {
       }
     }
     if (!last && !this.blockStarting(locs)) {
-      await this.forgetMissing(objectKey, locs);
+      if ((await this.forgetMissing(objectKey, locs)) === 'changed' && attempt < 3) {
+        return this.getRange(bucket, key, start, end, attempt + 1);
+      }
       return null;
     }
     const why = last ? String(last) : 'every copy is missing on its block';
@@ -914,6 +922,7 @@ export class ObjectCluster {
       for (let replica = 1; replica < this.dataReplicas; replica += 1) {
         await this.kv.delete(locatorKey(objectKey, replica)).catch(() => false);
       }
+      await this.clearLost(objectKey);
       return false;
     }
     let removed = false;
@@ -937,7 +946,7 @@ export class ObjectCluster {
       return superseded;
     }
     const size = locs[0]?.size ?? 0;
-    await Promise.all([this.addUsage(bucket, -size), this.noteChange('delete', bucket, key)]);
+    await Promise.all([this.addUsage(bucket, -size), this.noteChange('delete', bucket, key), this.clearLost(objectKey)]);
     return true;
   }
 
@@ -1064,8 +1073,11 @@ export class ObjectCluster {
         }
 
         const locs = await this.locators(obj.key);
-        if (locs.length > 0 && (await this.copyState(obj.key, locs)) === 'missing') {
-          await this.forgetMissing(obj.key, locs);
+        if (
+          locs.length > 0 &&
+          (await this.copyState(obj.key, locs)) === 'missing' &&
+          (await this.forgetMissing(obj.key, locs)) === 'lost'
+        ) {
           continue;
         }
 
@@ -1247,11 +1259,9 @@ export class ObjectCluster {
         return 'skipped';
       }
       if ((await this.copyState(objectKey, locs)) === 'missing') {
-        await this.forgetMissing(objectKey, locs);
-        return 'lost';
+        return (await this.forgetMissing(objectKey, locs)) === 'lost' ? 'lost' : 'skipped';
       }
-      await this.noteLost(objectKey);
-      return 'lost';
+      return (await this.noteLostIfSame(objectKey, locs)) ? 'lost' : 'skipped';
     }
     const source = await this.readableLocator(objectKey, liveLocs);
     if (!source) {
@@ -1259,11 +1269,9 @@ export class ObjectCluster {
         return 'skipped';
       }
       if (downLocs.length === 0 && (await this.copyState(objectKey, liveLocs)) === 'missing') {
-        await this.forgetMissing(objectKey, locs);
-        return 'lost';
+        return (await this.forgetMissing(objectKey, locs)) === 'lost' ? 'lost' : 'skipped';
       }
-      await this.noteLost(objectKey);
-      return 'lost';
+      return (await this.noteLostIfSame(objectKey, locs)) ? 'lost' : 'skipped';
     }
     if (downLocs.length === 0 && (liveLocs.length >= wanted || liveLocs.length + away.length >= this.dataReplicas)) {
       await this.clearLost(objectKey);
@@ -1503,17 +1511,28 @@ export class ObjectCluster {
     return sawError ? 'unknown' : 'missing';
   }
 
-  /** Drop index entries that still name these missing copies, and remember the key as lost. */
-  private async forgetMissing(objectKey: string, locs: ObjectLocator[]): Promise<void> {
-    for (const loc of locs) {
-      const indexKey = locatorKey(objectKey, loc.replica);
-      const raw = await this.kv.get(indexKey);
-      const current = raw ? parseLocator(raw.value) : null;
-      if (current && current.recId === loc.recId && current.nodeId === loc.nodeId) {
-        await this.kv.delete(indexKey);
-      }
+  /**
+   * Drop index entries that still name these missing copies, and remember the key as lost.
+   * If the key was rewritten or deleted after these locators were read, leave it alone:
+   * the missing copies are the old version, not a loss.
+   */
+  private async forgetMissing(objectKey: string, locs: ObjectLocator[]): Promise<'lost' | 'changed'> {
+    if (!sameLocators(await this.locators(objectKey), locs)) {
+      return 'changed';
     }
-    await this.noteLost(objectKey);
+    for (const loc of locs) {
+      await this.kv.delete(locatorKey(objectKey, loc.replica));
+    }
+    await this.noteLost(objectKey, locs);
+    return 'lost';
+  }
+
+  private async noteLostIfSame(objectKey: string, locs: ObjectLocator[]): Promise<boolean> {
+    if (!sameLocators(await this.locators(objectKey), locs)) {
+      return false;
+    }
+    await this.noteLost(objectKey, locs);
+    return true;
   }
 
   /** False when the block kept a newer record than the one this locator names. */
@@ -1956,8 +1975,10 @@ export class ObjectCluster {
       }
     }
     if (!good) {
-      await this.noteLost(objectKey);
-      return 'lost';
+      return (await this.noteLostIfSame(objectKey, locs)) ? 'lost' : 'skipped';
+    }
+    if (bad.length > 0 && !sameLocators(await this.locators(objectKey), locs)) {
+      return 'skipped';
     }
     for (const loc of bad) {
       const ev = await this.putBytes(loc.address, loc.dataKey ?? objectKey, good, {
@@ -2244,13 +2265,19 @@ export class ObjectCluster {
     return { moved, bytes };
   }
 
+  /** A marker whose key was written again after the loss is dropped here. */
   async lostKeys(): Promise<string[]> {
     const keys: string[] = [];
     let startAfter: string | undefined;
     for (;;) {
       const listed = await this.kv.scan({ prefix: LOST_PREFIX, startAfter, maxKeys: 1000 });
       for (const obj of listed.objects) {
-        keys.push(obj.key.slice(LOST_PREFIX.length));
+        const objectKey = obj.key.slice(LOST_PREFIX.length);
+        if (await this.rewrittenSinceLost(objectKey)) {
+          await this.clearLost(objectKey);
+          continue;
+        }
+        keys.push(objectKey);
       }
       if (!listed.truncated || listed.objects.length === 0) {
         break;
@@ -2260,8 +2287,26 @@ export class ObjectCluster {
     return keys;
   }
 
-  private async noteLost(objectKey: string): Promise<void> {
-    await this.kv.put(lostKey(objectKey), Buffer.from(JSON.stringify({ v: 1, mtimeMs: Date.now() })));
+  /** The marker keeps the locators it saw, so a later write of the key can be told apart from the lost copies. */
+  private async noteLost(objectKey: string, locs: ObjectLocator[]): Promise<void> {
+    const seen: LocatorId[] = locs.map((loc) => ({ replica: loc.replica, nodeId: loc.nodeId, recId: loc.recId }));
+    await this.kv.put(lostKey(objectKey), Buffer.from(JSON.stringify({ v: 2, mtimeMs: Date.now(), locs: seen })));
+  }
+
+  private async rewrittenSinceLost(objectKey: string): Promise<boolean> {
+    const current = await this.locators(objectKey);
+    if (current.length === 0) {
+      return false;
+    }
+    const raw = await this.kv.get(lostKey(objectKey));
+    if (!raw) {
+      return false;
+    }
+    const marker = JSON.parse(raw.value.toString('utf8')) as { mtimeMs?: number; locs?: LocatorId[] };
+    if (Array.isArray(marker.locs) && marker.locs.length > 0) {
+      return !sameLocators(current, marker.locs);
+    }
+    return current.some((loc) => loc.mtimeMs > (marker.mtimeMs ?? Number.POSITIVE_INFINITY));
   }
 
   private async dropIndex(key: string): Promise<void> {
